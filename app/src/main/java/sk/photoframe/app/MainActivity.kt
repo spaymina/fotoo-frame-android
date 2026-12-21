@@ -8,8 +8,10 @@ import android.location.Geocoder
 import android.os.BatteryManager
 import android.os.Bundle
 import android.view.View
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.lifecycleScope
@@ -19,11 +21,13 @@ import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -44,7 +48,8 @@ class MainActivity : AppCompatActivity() {
     private val smbPass = ""               // prázdne = automatický anonymný / guest prístup
     private val smbShareName = "USB_Fotky" // názov zdieľaného priečinka na serveri
     private val smbFolder = ""             // nechaj prázdne pre prehľadanie celého USB_Fotky
-    private val slideIntervalMs = 6_000L   // zmena fotky každých 5 sekúnd
+    private val slideIntervalMs = 6_000L   // zmena fotky každých 6 sekúnd
+    private val trashFolderName = "_vyradene"
     // ==========================================
 
     // ==========================================
@@ -55,6 +60,12 @@ class MainActivity : AppCompatActivity() {
     private val haTempEntity = "sensor.netatmo_okno_temperature"
     private val haWeatherEntity = "weather.wan_met_no_50_9097785_14_8008877"
     // ==========================================
+
+    @Volatile
+    private var currentPhotoPath: String? = null
+
+    @Volatile
+    private var skipCurrentSlideSignal: CompletableDeferred<Boolean>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,12 +80,33 @@ class MainActivity : AppCompatActivity() {
         val txtBattery = findViewById<TextView>(R.id.txtBattery)
         val imgWeather = findViewById<ImageView>(R.id.imgWeather)
         val txtTemperature = findViewById<TextView>(R.id.txtTemperature)
+        val btnDeletePhoto = findViewById<ImageButton>(R.id.btnDeletePhoto)
 
         var currentMainBitmap: Bitmap? = null
         var currentBlurBitmap: Bitmap? = null
 
         var lastWeatherFetchTime = 0L
         var cachedWeatherData: Pair<String?, Int?> = Pair(null, null)
+
+        // Kliknutie na tlačidlo koša: okamžite preskočí na ďalšiu fotku a vyradí tú aktuálnu
+        btnDeletePhoto.setOnClickListener {
+            val pathToRemove = currentPhotoPath ?: return@setOnClickListener
+            currentPhotoPath = null
+            skipCurrentSlideSignal?.complete(true)
+
+            lifecycleScope.launch(Dispatchers.IO) {
+                val movedOnServer = movePhotoToTrashOnSmb(pathToRemove)
+                markFileAsIgnored(pathToRemove)
+                withContext(Dispatchers.Main) {
+                    val msg = if (movedOnServer) {
+                        "Presunuté do $trashFolderName"
+                    } else {
+                        "Skryté (server nepovolil presun)"
+                    }
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
 
         lifecycleScope.launch(Dispatchers.IO) {
             while (isActive) {
@@ -98,12 +130,15 @@ class MainActivity : AppCompatActivity() {
                         if (files.isEmpty()) {
                             withContext(Dispatchers.Main) {
                                 txtPhotoName.text = "V zložke sa nenašli žiadne fotky"
+                                btnDeletePhoto.visibility = View.GONE
                             }
                             delay(10_000L)
                         }
 
                         for (fullPath in files) {
                             if (!isActive) break
+                            if (isFileIgnored(fullPath)) continue
+
                             try {
                                 val fileName = fullPath.substringAfterLast("\\")
 
@@ -123,13 +158,16 @@ class MainActivity : AppCompatActivity() {
                                 val bitmap = rotateBitmapIfRequired(rawBitmap, orientation)
                                 val blurBitmap = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
                                 val batPct = getBatteryPercentage()
-
                                 val now = System.currentTimeMillis()
                                 if (now - lastWeatherFetchTime >= 10 * 60 * 1000L || lastWeatherFetchTime == 0L) {
                                     cachedWeatherData = fetchHaWeatherAndTemp()
                                     lastWeatherFetchTime = now
                                 }
                                 val (tempStr, weatherIconRes) = cachedWeatherData
+
+                                currentPhotoPath = fullPath
+                                val slideSignal = CompletableDeferred<Boolean>()
+                                skipCurrentSlideSignal = slideSignal
 
                                 withContext(Dispatchers.Main) {
                                     val oldMain = currentMainBitmap
@@ -150,6 +188,7 @@ class MainActivity : AppCompatActivity() {
                                     }.start()
 
                                     txtPhotoName.text = fileName.substringBeforeLast(".")
+                                    btnDeletePhoto.visibility = View.VISIBLE
 
                                     if (exifDate != null) {
                                         txtPhotoDate.visibility = View.VISIBLE
@@ -183,7 +222,10 @@ class MainActivity : AppCompatActivity() {
                                 }
 
                                 markFileAsSeen(fullPath)
-                                delay(slideIntervalMs)
+                                // Čaká buď 6 sekúnd, alebo kým neťukneš na kôš
+                                withTimeoutOrNull(slideIntervalMs) {
+                                    slideSignal.await()
+                                }
                             } catch (_: Throwable) {
                                 continue
                             }
@@ -194,11 +236,52 @@ class MainActivity : AppCompatActivity() {
                         txtPhotoName.text = "Chyba pripojenia: ${e.localizedMessage ?: e.javaClass.simpleName}"
                         txtPhotoDate.visibility = View.GONE
                         txtPhotoLocation.visibility = View.GONE
+                        btnDeletePhoto.visibility = View.GONE
                         txtBattery.text = "${getBatteryPercentage()} %"
                     }
                     delay(5000L)
                 }
             }
+        }
+    }
+
+    private fun movePhotoToTrashOnSmb(fullPath: String): Boolean {
+        return try {
+            val client = SMBClient()
+            client.connect(smbHost).use { connection ->
+                val session = if (smbUser.isEmpty()) {
+                    try {
+                        connection.authenticate(AuthenticationContext.anonymous())
+                    } catch (_: Exception) {
+                        connection.authenticate(AuthenticationContext.guest())
+                    }
+                } else {
+                    connection.authenticate(AuthenticationContext(smbUser, smbPass.toCharArray(), ""))
+                }
+
+                val share = session.connectShare(smbShareName) as DiskShare
+                if (!share.folderExists(trashFolderName)) {
+                    share.mkdir(trashFolderName)
+                }
+
+                val baseName = fullPath.substringAfterLast("\\")
+                val targetPath = "$trashFolderName\\${System.currentTimeMillis()}_$baseName"
+
+                share.openFile(
+                    fullPath,
+                    EnumSet.of(AccessMask.DELETE, AccessMask.GENERIC_WRITE),
+                    null,
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN,
+                    null
+                ).use { file ->
+                    file.rename(targetPath, true)
+                }
+                true
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            false
         }
     }
     private fun fetchHaEntityState(entityId: String): String? {
@@ -242,7 +325,7 @@ class MainActivity : AppCompatActivity() {
         val imagePaths = mutableListOf<String>()
         for (item in share.list(currentFolder)) {
             val name = item.fileName
-            if (name == "." || name == ".." || name.startsWith(".") || name.startsWith("$")) continue
+            if (name == "." || name == ".." || name.startsWith(".") || name.startsWith("$") || name == trashFolderName) continue
 
             val fullPath = if (currentFolder.isEmpty()) name else "$currentFolder\\$name"
 
@@ -372,11 +455,12 @@ class MainActivity : AppCompatActivity() {
     private fun getUnseenShuffledFiles(allFiles: List<String>): List<String> {
         val seenFile = File(filesDir, "seen_photos.txt")
         val seenSet = if (seenFile.exists()) seenFile.readLines().toHashSet() else emptySet()
+        val ignoredSet = getIgnoredSet()
 
-        var unseen = allFiles.filter { it !in seenSet }
+        var unseen = allFiles.filter { it !in seenSet && it !in ignoredSet }
         if (unseen.isEmpty() && allFiles.isNotEmpty()) {
             seenFile.delete()
-            unseen = allFiles
+            unseen = allFiles.filter { it !in ignoredSet }
         }
         return unseen.shuffled(SecureRandom())
     }
@@ -384,6 +468,22 @@ class MainActivity : AppCompatActivity() {
     private fun markFileAsSeen(path: String) {
         try {
             File(filesDir, "seen_photos.txt").appendText("$path\n")
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun getIgnoredSet(): Set<String> {
+        val ignoredFile = File(filesDir, "ignored_photos.txt")
+        return if (ignoredFile.exists()) ignoredFile.readLines().toHashSet() else emptySet()
+    }
+
+    private fun isFileIgnored(path: String): Boolean {
+        return path in getIgnoredSet()
+    }
+
+    private fun markFileAsIgnored(path: String) {
+        try {
+            File(filesDir, "ignored_photos.txt").appendText("$path\n")
         } catch (_: Exception) {
         }
     }
