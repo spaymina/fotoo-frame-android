@@ -3,6 +3,7 @@ package sk.fotooframe.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.location.Geocoder
 import android.os.BatteryManager
 import android.os.Bundle
 import android.view.View
@@ -49,6 +50,7 @@ class MainActivity : AppCompatActivity() {
         val photoView = findViewById<ImageView>(R.id.photoView)
         val txtPhotoName = findViewById<TextView>(R.id.txtPhotoName)
         val txtPhotoDate = findViewById<TextView>(R.id.txtPhotoDate)
+        val txtPhotoLocation = findViewById<TextView>(R.id.txtPhotoLocation)
         val txtBattery = findViewById<TextView>(R.id.txtBattery)
 
         lifecycleScope.launch(Dispatchers.IO) {
@@ -56,7 +58,6 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val client = SMBClient()
                     client.connect(smbHost).use { connection ->
-                        // Automatický fallback: ak sú meno/heslo prázdne, skúsi najprv anonymous() a pri zlyhaní guest()
                         val session = if (smbUser.isEmpty()) {
                             try {
                                 connection.authenticate(AuthenticationContext.anonymous())
@@ -99,7 +100,7 @@ class MainActivity : AppCompatActivity() {
                                 file.inputStream.readBytes()
                             }
 
-                            val exifDate = extractFormattedExifDate(bytes)
+                            val (exifDate, exifLocation) = extractExifMetadata(bytes)
                             val bitmap = decodeSampledBitmap(bytes, 1920, 1080)
                             val blurBitmap = if (bitmap != null) {
                                 Bitmap.createScaledBitmap(bitmap, 16, 16, true)
@@ -118,12 +119,21 @@ class MainActivity : AppCompatActivity() {
                                 }.start()
 
                                 txtPhotoName.text = fileName.substringBeforeLast(".")
+
                                 if (exifDate != null) {
                                     txtPhotoDate.visibility = View.VISIBLE
                                     txtPhotoDate.text = exifDate
                                 } else {
                                     txtPhotoDate.visibility = View.GONE
                                 }
+
+                                if (exifLocation != null) {
+                                    txtPhotoLocation.visibility = View.VISIBLE
+                                    txtPhotoLocation.text = exifLocation
+                                } else {
+                                    txtPhotoLocation.visibility = View.GONE
+                                }
+
                                 txtBattery.text = "$batPct %"
                             }
 
@@ -134,6 +144,7 @@ class MainActivity : AppCompatActivity() {
                     withContext(Dispatchers.Main) {
                         txtPhotoName.text = "Chyba pripojenia: ${e.localizedMessage ?: "Neznáma chyba"}"
                         txtPhotoDate.visibility = View.GONE
+                        txtPhotoLocation.visibility = View.GONE
                         txtBattery.text = "${getBatteryPercentage()} %"
                     }
                     delay(5000L)
@@ -142,19 +153,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun extractFormattedExifDate(bytes: ByteArray): String? {
+    private fun extractExifMetadata(bytes: ByteArray): Pair<String?, String?> {
         return try {
             val exif = ExifInterface(ByteArrayInputStream(bytes))
+
+            // 1. Dátum vytvorenia
             val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                 ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
-                ?: return null
 
-            val parser = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
-            val formatter = SimpleDateFormat("d. M. yyyy", Locale.getDefault())
-            val date = parser.parse(rawDate)
-            if (date != null) formatter.format(date) else rawDate
+            val formattedDate = if (rawDate != null) {
+                try {
+                    val parser = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+                    val formatter = SimpleDateFormat("d. M. yyyy", Locale.getDefault())
+                    val date = parser.parse(rawDate)
+                    if (date != null) formatter.format(date) else rawDate
+                } catch (_: Exception) {
+                    rawDate
+                }
+            } else null
+
+            // 2. Miesto vytvorenia (GPS -> Názov mesta/krajiny)
+            val latLong = exif.latLong
+            val locationName = if (latLong != null) {
+                try {
+                    @Suppress("DEPRECATION")
+                    val addresses = Geocoder(this, Locale.getDefault()).getFromLocation(latLong[0], latLong[1], 1)
+                    if (!addresses.isNullOrEmpty()) {
+                        val addr = addresses[0]
+                        val city = addr.locality ?: addr.subAdminArea ?: addr.adminArea
+                        val country = addr.countryName
+                        listOfNotNull(city, country).joinToString(", ").ifEmpty { null }
+                    } else null
+                } catch (_: Exception) {
+                    // Ak tablet nemá prístup na internet pre preklad názvu mesta, vypíše aspoň súradnice
+                    String.format(Locale.US, "%.4f, %.4f", latLong[0], latLong[1])
+                }
+            } else null
+
+            Pair(formattedDate, locationName)
         } catch (_: Exception) {
-            null
+            Pair(null, null)
         }
     }
 
@@ -178,21 +216,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun getBatteryPercentage(): Int {
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemUI()
-    }
-
-    private fun hideSystemUI() {
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
-    }
+return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+}
+override fun onWindowFocusChanged(hasFocus: Boolean) {
+super.onWindowFocusChanged(hasFocus)
+if (hasFocus) hideSystemUI()
+}
+private fun hideSystemUI() {
+@Suppress("DEPRECATION")
+window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+or View.SYSTEM_UI_FLAG_FULLSCREEN
+or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+}
 }
