@@ -3,6 +3,7 @@ package sk.fotooframe.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.location.Geocoder
 import android.os.BatteryManager
 import android.os.Bundle
@@ -94,8 +95,12 @@ class MainActivity : AppCompatActivity() {
                                 file.inputStream.readBytes()
                             }
 
-                            val (exifDate, exifLocation) = extractExifMetadata(bytes)
-                            val bitmap = decodeSampledBitmap(bytes, 1920, 1080)
+                            val (exifDate, exifLocation, orientation) = extractExifMetadata(bytes)
+                            val rawBitmap = decodeSampledBitmap(bytes, 1920, 1080)
+                            val bitmap = if (rawBitmap != null) {
+                                rotateBitmapIfRequired(rawBitmap, orientation)
+                            } else null
+
                             val blurBitmap = if (bitmap != null) {
                                 Bitmap.createScaledBitmap(bitmap, 16, 16, true)
                             } else null
@@ -167,9 +172,14 @@ class MainActivity : AppCompatActivity() {
         return imagePaths
     }
 
-    private fun extractExifMetadata(bytes: ByteArray): Pair<String?, String?> {
+    private fun extractExifMetadata(bytes: ByteArray): Triple<String?, String?, Int> {
         return try {
             val exif = ExifInterface(ByteArrayInputStream(bytes))
+
+            val orientation = exif.getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
 
             val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                 ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
@@ -201,9 +211,36 @@ class MainActivity : AppCompatActivity() {
                 }
             } else null
 
-            Pair(formattedDate, locationName)
+            Triple(formattedDate, locationName, orientation)
         } catch (_: Exception) {
-            Pair(null, null)
+            Triple(null, null, ExifInterface.ORIENTATION_NORMAL)
+        }
+    }
+
+    private fun rotateBitmapIfRequired(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.preScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.preScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return try {
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated != bitmap) bitmap.recycle()
+            rotated
+        } catch (_: Exception) {
+            bitmap
         }
     }
 
