@@ -81,6 +81,10 @@ class MainActivity : AppCompatActivity() {
         val imgWeather = findViewById<ImageView>(R.id.imgWeather)
         val txtTemperature = findViewById<TextView>(R.id.txtTemperature)
         val btnDeletePhoto = findViewById<ImageButton>(R.id.btnDeletePhoto)
+        val centerSkipZone = findViewById<View>(R.id.centerSkipZone)
+        centerSkipZone.setOnClickListener {
+            if (currentPhotoPath != null) {
+                skipCurrentSlideSignal?.complete(true)
 
         var currentMainBitmap: Bitmap? = null
         var currentBlurBitmap: Bitmap? = null
