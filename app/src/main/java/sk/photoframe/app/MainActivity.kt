@@ -36,7 +36,7 @@ class MainActivity : AppCompatActivity() {
     private val smbHost = "10.0.100.4"
     private val smbUser = ""               // prázdne = automatický anonymný / guest prístup
     private val smbPass = ""               // prázdne = automatický anonymný / guest prístup
-    private val smbShareName = "fotky"     // POZOR: uprav podľa presného názvu zdieľaného priečinka na serveri
+    private val smbShareName = "USB_Fotky"     // POZOR: uprav podľa presného názvu zdieľaného priečinka na serveri
     private val smbFolder = ""             // nechaj prázdne pre root, alebo napr. "Dovolenka/2025"
     private val slideIntervalMs = 5_000L   // zmena fotky každých 5 sekúnd
     // ==========================================
