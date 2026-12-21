@@ -39,7 +39,7 @@ jobs:
           mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Fotoo-Frame-${{ steps.date.outputs.today }}.apk
 
       - name: Vytvorenie trvalého Release s APK (bez mazania)
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v-${{ steps.date.outputs.today }}
           name: Fotoo Frame (${{ steps.date.outputs.today }})
