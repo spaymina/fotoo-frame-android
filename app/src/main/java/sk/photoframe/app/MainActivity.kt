@@ -85,6 +85,8 @@ class MainActivity : AppCompatActivity() {
         centerSkipZone.setOnClickListener {
             if (currentPhotoPath != null) {
                 skipCurrentSlideSignal?.complete(true)
+            }
+        }
 
         var currentMainBitmap: Bitmap? = null
         var currentBlurBitmap: Bitmap? = null
