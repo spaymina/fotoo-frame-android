@@ -21,13 +21,15 @@ jobs:
 
       - name: Nastavenie Gradle a Cache
         uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.7'
 
       - name: Získanie aktuálneho dátumu a času
         id: date
         run: echo "today=$(date +'%Y-%m-%d_%H-%M')" >> $GITHUB_OUTPUT
 
       - name: Kompilácia APK
-        run: ./gradlew assembleDebug
+        run: gradle assembleDebug
 
       - name: Premenovanie APK súboru
         run: |
