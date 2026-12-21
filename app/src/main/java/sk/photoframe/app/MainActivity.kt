@@ -39,7 +39,7 @@ class MainActivity : AppCompatActivity() {
     private val smbPass = ""               // prázdne = automatický anonymný / guest prístup
     private val smbShareName = "USB_Fotky" // názov zdieľaného priečinka na serveri
     private val smbFolder = ""             // nechaj prázdne pre prehľadanie celého USB_Fotky
-    private val slideIntervalMs = 5_000L   // zmena fotky každých 5 sekúnd
+    private val slideIntervalMs = 6_000L   // zmena fotky každých 5 sekúnd
     // ==========================================
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +53,9 @@ class MainActivity : AppCompatActivity() {
         val txtPhotoDate = findViewById<TextView>(R.id.txtPhotoDate)
         val txtPhotoLocation = findViewById<TextView>(R.id.txtPhotoLocation)
         val txtBattery = findViewById<TextView>(R.id.txtBattery)
+
+        var currentMainBitmap: Bitmap? = null
+        var currentBlurBitmap: Bitmap? = null
 
         lifecycleScope.launch(Dispatchers.IO) {
             while (isActive) {
@@ -82,66 +85,73 @@ class MainActivity : AppCompatActivity() {
 
                         for (fullPath in files) {
                             if (!isActive) break
-                            val fileName = fullPath.substringAfterLast("\\")
+                            try {
+                                val fileName = fullPath.substringAfterLast("\\")
 
-                            val bytes = share.openFile(
-                                fullPath,
-                                EnumSet.of(AccessMask.GENERIC_READ),
-                                null,
-                                SMB2ShareAccess.ALL,
-                                SMB2CreateDisposition.FILE_OPEN,
-                                null
-                            ).use { file ->
-                                file.inputStream.readBytes()
-                            }
-
-                            val (exifDate, exifLocation, orientation) = extractExifMetadata(bytes)
-                            val rawBitmap = decodeSampledBitmap(bytes, 1920, 1080) ?: continue
-                            val bitmap = if (rawBitmap != null) {
-                                rotateBitmapIfRequired(rawBitmap, orientation)
-                            } else null
-
-                            val blurBitmap = if (bitmap != null) {
-                                Bitmap.createScaledBitmap(bitmap, 16, 16, true)
-                            } else null
-                            val batPct = getBatteryPercentage()
-
-                            withContext(Dispatchers.Main) {
-                                bgBlurView.animate().alpha(0f).setDuration(300).withEndAction {
-                                    bgBlurView.setImageBitmap(blurBitmap)
-                                    bgBlurView.animate().alpha(0.45f).setDuration(400).start()
-                                }.start()
-
-                                photoView.animate().alpha(0f).setDuration(300).withEndAction {
-                                    photoView.setImageBitmap(bitmap)
-                                    photoView.animate().alpha(1f).setDuration(400).start()
-                                }.start()
-
-                                txtPhotoName.text = fileName.substringBeforeLast(".")
-
-                                if (exifDate != null) {
-                                    txtPhotoDate.visibility = View.VISIBLE
-                                    txtPhotoDate.text = exifDate
-                                } else {
-                                    txtPhotoDate.visibility = View.GONE
+                                val bytes = share.openFile(
+                                    fullPath,
+                                    EnumSet.of(AccessMask.GENERIC_READ),
+                                    null,
+                                    SMB2ShareAccess.ALL,
+                                    SMB2CreateDisposition.FILE_OPEN,
+                                    null
+                                ).use { file ->
+                                    file.inputStream.readBytes()
                                 }
 
-                                if (exifLocation != null) {
-                                    txtPhotoLocation.visibility = View.VISIBLE
-                                    txtPhotoLocation.text = exifLocation
-                                } else {
-                                    txtPhotoLocation.visibility = View.GONE
+                                val (exifDate, exifLocation, orientation) = extractExifMetadata(bytes)
+                                val rawBitmap = decodeSampledBitmap(bytes, 1920, 1080) ?: continue
+                                val bitmap = rotateBitmapIfRequired(rawBitmap, orientation)
+                                val blurBitmap = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
+                                val batPct = getBatteryPercentage()
+
+                                withContext(Dispatchers.Main) {
+                                    val oldMain = currentMainBitmap
+                                    val oldBlur = currentBlurBitmap
+                                    currentMainBitmap = bitmap
+                                    currentBlurBitmap = blurBitmap
+
+                                    bgBlurView.animate().alpha(0f).setDuration(300).withEndAction {
+                                        bgBlurView.setImageBitmap(blurBitmap)
+                                        bgBlurView.animate().alpha(0.45f).setDuration(400).start()
+                                        if (oldBlur != null && !oldBlur.isRecycled) oldBlur.recycle()
+                                    }.start()
+
+                                    photoView.animate().alpha(0f).setDuration(300).withEndAction {
+                                        photoView.setImageBitmap(bitmap)
+                                        photoView.animate().alpha(1f).setDuration(400).start()
+                                        if (oldMain != null && !oldMain.isRecycled) oldMain.recycle()
+                                    }.start()
+
+                                    txtPhotoName.text = fileName.substringBeforeLast(".")
+
+                                    if (exifDate != null) {
+                                        txtPhotoDate.visibility = View.VISIBLE
+                                        txtPhotoDate.text = exifDate
+                                    } else {
+                                        txtPhotoDate.visibility = View.GONE
+                                    }
+
+                                    if (exifLocation != null) {
+                                        txtPhotoLocation.visibility = View.VISIBLE
+                                        txtPhotoLocation.text = exifLocation
+                                    } else {
+                                        txtPhotoLocation.visibility = View.GONE
+                                    }
+
+                                    txtBattery.text = "$batPct %"
                                 }
 
-                                txtBattery.text = "$batPct %"
+                                delay(slideIntervalMs)
+                            } catch (_: Throwable) {
+                                // Ak jedna konkrétna fotka zlyhá (napr. je obrovská), len ju preskočí
+                                continue
                             }
-
-                            delay(slideIntervalMs)
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     withContext(Dispatchers.Main) {
-                        txtPhotoName.text = "Chyba pripojenia: ${e.localizedMessage ?: "Neznáma chyba"}"
+                        txtPhotoName.text = "Chyba pripojenia: ${e.localizedMessage ?: e.javaClass.simpleName}"
                         txtPhotoDate.visibility = View.GONE
                         txtPhotoLocation.visibility = View.GONE
                         txtBattery.text = "${getBatteryPercentage()} %"
@@ -151,6 +161,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
     private fun getAllImagesRecursive(share: DiskShare, currentFolder: String): List<String> {
         val imagePaths = mutableListOf<String>()
         for (item in share.list(currentFolder)) {
