@@ -71,6 +71,9 @@ class MainActivity : AppCompatActivity() {
         var currentMainBitmap: Bitmap? = null
         var currentBlurBitmap: Bitmap? = null
 
+        var lastWeatherFetchTime = 0L
+        var cachedWeatherData: Pair<String?, Int?> = Pair(null, null)
+
         lifecycleScope.launch(Dispatchers.IO) {
             while (isActive) {
                 try {
@@ -117,7 +120,12 @@ class MainActivity : AppCompatActivity() {
                                 val bitmap = rotateBitmapIfRequired(rawBitmap, orientation)
                                 val blurBitmap = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
                                 val batPct = getBatteryPercentage()
-                                val (tempStr, weatherIconRes) = fetchHaWeatherAndTemp()
+                                val now = System.currentTimeMillis()
+                                if (now - lastWeatherFetchTime >= 10 * 60 * 1000L || lastWeatherFetchTime == 0L) {
+                                    cachedWeatherData = fetchHaWeatherAndTemp()
+                                    lastWeatherFetchTime = now
+                                }
+                                val (tempStr, weatherIconRes) = cachedWeatherData
 
                                 withContext(Dispatchers.Main) {
                                     val oldMain = currentMainBitmap
