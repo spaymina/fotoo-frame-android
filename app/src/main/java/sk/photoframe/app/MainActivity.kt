@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity() {
         val txtBattery = findViewById<TextView>(R.id.txtBattery)
         val imgWeather = findViewById<ImageView>(R.id.imgWeather)
         val txtTemperature = findViewById<TextView>(R.id.txtTemperature)
-        val btnDeletePhoto = findViewById<ImageButton>(R.id.btnDeletePhoto)
+        val btnDeletePhoto = findViewById<View>(R.id.btnDeletePhoto)
         val centerSkipZone = findViewById<View>(R.id.centerSkipZone)
         centerSkipZone.setOnClickListener {
             if (currentPhotoPath != null) {
