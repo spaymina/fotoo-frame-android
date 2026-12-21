@@ -49,7 +49,7 @@ class MainActivity : AppCompatActivity() {
     // NASTAVENIA HOME ASSISTANT (TEPLOTA + IKONA)
     // ==========================================
     private val haUrl = "http://10.0.100.9:8123"
-    private val haToken = "SEM_VLOZ_TVOJ_DLHY_TOKEN_Z_HA"
+    private val haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJlY2ZmYjg4NTljZDE0MDMzODM0ZWJkZDBmODM1OTBiYyIsImlhdCI6MTc5Nzg1NTA5NiwiZXhwIjoyMTEzMjE1MDk2fQ.kI5HcYFPFe6WFxYpUhr_lwrA2j8TKbVaSHslBRe7Ggc"
     private val haTempEntity = "sensor.netatmo_okno_temperature"
     private val haWeatherEntity = "weather.forecast_home" // uprav, ak sa tvoja weather entita volá inak
     // ==========================================
