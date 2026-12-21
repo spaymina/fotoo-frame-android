@@ -44,16 +44,16 @@ class MainActivity : AppCompatActivity() {
     private val smbPass = ""               // prázdne = automatický anonymný / guest prístup
     private val smbShareName = "USB_Fotky" // názov zdieľaného priečinka na serveri
     private val smbFolder = ""             // nechaj prázdne pre prehľadanie celého USB_Fotky
-    private val slideIntervalMs = 5_000L   // zmena fotky každých 5 sekúnd
+    private val slideIntervalMs = 6_000L   // zmena fotky každých 5 sekúnd
     // ==========================================
 
     // ==========================================
     // NASTAVENIA HOME ASSISTANT (TEPLOTA + IKONA)
     // ==========================================
     private val haUrl = "http://10.0.100.9:8123"
-    private val haToken = "SEM_VLOZ_TVOJ_DLHY_TOKEN_Z_HA"
+    private val haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI4Y2UyYzZkOTdhNGM0NDJlODNjODVhZWNlYmRlYjZmMiIsImlhdCI6MTc5Nzg1ODA0OSwiZXhwIjoyMTEzMjE4MDQ5fQ.99aeSHKVyZMBbAlE881JR_vGSwVfo_IoSSjxYg0vx_Q"
     private val haTempEntity = "sensor.netatmo_okno_temperature"
-    private val haWeatherEntity = "weather.wan_met_no_49_1297785_12_3408877"
+    private val haWeatherEntity = "weather.wan_met_no_50_9097785_14_8008877"
     // ==========================================
 
     override fun onCreate(savedInstanceState: Bundle?) {
