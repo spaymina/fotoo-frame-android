@@ -80,8 +80,8 @@
     <!-- VĽAVO DOLE: O 30 % MENŠIA IKONA KOŠA S KRUHOVÝM TIEŇOM -->
     <FrameLayout
         android:id="@+id/btnDeletePhoto"
-        android:layout_width="96dp"
-        android:layout_height="96dp"
+        android:layout_width="125dp"
+        android:layout_height="125dp"
         android:layout_gravity="bottom|start"
         android:layout_margin="0dp"
         android:clickable="true"
@@ -91,15 +91,15 @@
 
         <!-- Kruhový tieň pod ikonou (66x66 dp) -->
         <View
-            android:layout_width="66dp"
-            android:layout_height="66dp"
+            android:layout_width="86dp"
+            android:layout_height="86dp"
             android:layout_gravity="center"
             android:background="@drawable/bg_trash_circle" />
 
         <!-- Minimalistická ikona koša (36x36 dp) -->
         <ImageView
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="45dp"
+            android:layout_height="45dp"
             android:layout_gravity="center"
             android:alpha="0.80"
             android:src="@drawable/ic_trash_clean"
