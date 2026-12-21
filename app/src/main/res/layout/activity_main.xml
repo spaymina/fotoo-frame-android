@@ -59,8 +59,6 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:drawableStart="@drawable/ic_location_clean"
-            android:drawablePadding="4dp"
             android:gravity="center_vertical"
             android:shadowColor="#000000"
             android:shadowDx="0"
