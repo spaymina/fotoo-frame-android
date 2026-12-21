@@ -8,7 +8,6 @@ import android.location.Geocoder
 import android.os.BatteryManager
 import android.os.Bundle
 import android.view.View
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -67,6 +66,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var skipCurrentSlideSignal: CompletableDeferred<Boolean>? = null
 
+    @Volatile
+    private var goBackRequested = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -81,9 +83,20 @@ class MainActivity : AppCompatActivity() {
         val imgWeather = findViewById<ImageView>(R.id.imgWeather)
         val txtTemperature = findViewById<TextView>(R.id.txtTemperature)
         val btnDeletePhoto = findViewById<View>(R.id.btnDeletePhoto)
+        val btnPreviousPhoto = findViewById<View>(R.id.btnPreviousPhoto)
         val centerSkipZone = findViewById<View>(R.id.centerSkipZone)
+
         centerSkipZone.setOnClickListener {
             if (currentPhotoPath != null) {
+                goBackRequested = false
+                skipCurrentSlideSignal?.complete(true)
+            }
+        }
+
+        // Kliknutie na tlačidlo šípky späť
+        btnPreviousPhoto.setOnClickListener {
+            if (currentPhotoPath != null) {
+                goBackRequested = true
                 skipCurrentSlideSignal?.complete(true)
             }
         }
@@ -98,11 +111,13 @@ class MainActivity : AppCompatActivity() {
         btnDeletePhoto.setOnClickListener {
             val pathToRemove = currentPhotoPath ?: return@setOnClickListener
             currentPhotoPath = null
+            goBackRequested = false
             skipCurrentSlideSignal?.complete(true)
 
             lifecycleScope.launch(Dispatchers.IO) {
                 val movedOnServer = movePhotoToTrashOnSmb(pathToRemove)
                 markFileAsIgnored(pathToRemove)
+                removeFileFromSeenHistory(pathToRemove)
                 withContext(Dispatchers.Main) {
                     val msg = if (movedOnServer) {
                         "Presunuté do $trashFolderName"
@@ -134,19 +149,25 @@ class MainActivity : AppCompatActivity() {
 
                         val share = session.connectShare(smbShareName) as DiskShare
                         val allFiles = getAllImagesRecursive(share, smbFolder)
-                        val files = getUnseenShuffledFiles(allFiles)
+                        val playlist = getUnseenShuffledFiles(allFiles).toMutableList()
 
-                        if (files.isEmpty()) {
+                        if (playlist.isEmpty()) {
                             withContext(Dispatchers.Main) {
                                 txtPhotoName.text = "V zložke sa nenašli žiadne fotky"
                                 btnDeletePhoto.visibility = View.GONE
+                                btnPreviousPhoto.visibility = View.GONE
                             }
                             delay(10_000L)
                         }
 
-                        for (fullPath in files) {
-                            if (!isActive) break
-                            if (isFileIgnored(fullPath)) continue
+                        var currentIndex = 0
+                        while (isActive && currentIndex < playlist.size) {
+                            val fullPath = playlist[currentIndex]
+
+                            if (isFileIgnored(fullPath)) {
+                                playlist.removeAt(currentIndex)
+                                continue
+                            }
 
                             try {
                                 val fileName = fullPath.substringAfterLast("\\")
@@ -163,7 +184,11 @@ class MainActivity : AppCompatActivity() {
                                 }
 
                                 val (exifDate, exifLocation, orientation) = extractExifMetadata(bytes)
-                                val rawBitmap = decodeSampledBitmap(bytes, 1920, 1080) ?: continue
+                                val rawBitmap = decodeSampledBitmap(bytes, 1920, 1080)
+                                if (rawBitmap == null) {
+                                    playlist.removeAt(currentIndex)
+                                    continue
+                                }
                                 val bitmap = rotateBitmapIfRequired(rawBitmap, orientation)
                                 val blurBitmap = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
                                 val batPct = getBatteryPercentage()
@@ -175,15 +200,18 @@ class MainActivity : AppCompatActivity() {
                                 val (tempStr, weatherIconRes) = cachedWeatherData
 
                                 currentPhotoPath = fullPath
+                                goBackRequested = false
                                 val slideSignal = CompletableDeferred<Boolean>()
                                 skipCurrentSlideSignal = slideSignal
+
+                                markFileAsSeen(fullPath)
+                                val hasHistory = currentIndex > 0 || getSeenHistoryCount() > 1
 
                                 withContext(Dispatchers.Main) {
                                     val oldMain = currentMainBitmap
                                     val oldBlur = currentBlurBitmap
                                     currentMainBitmap = bitmap
                                     currentBlurBitmap = blurBitmap
-
                                     bgBlurView.animate().alpha(0f).setDuration(300).withEndAction {
                                         bgBlurView.setImageBitmap(blurBitmap)
                                         bgBlurView.animate().alpha(0.45f).setDuration(400).start()
@@ -198,6 +226,7 @@ class MainActivity : AppCompatActivity() {
 
                                     txtPhotoName.text = fileName.substringBeforeLast(".")
                                     btnDeletePhoto.visibility = View.VISIBLE
+                                    btnPreviousPhoto.visibility = if (hasHistory) View.VISIBLE else View.GONE
 
                                     if (exifDate != null) {
                                         txtPhotoDate.visibility = View.VISIBLE
@@ -230,12 +259,28 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 }
 
-                                markFileAsSeen(fullPath)
-                                // Čaká buď 6 sekúnd, alebo kým neťukneš na kôš
+                                // Čaká buď 6 sekúnd, alebo kým neťukneš na stred / kôš / šípku späť
                                 withTimeoutOrNull(slideIntervalMs) {
                                     slideSignal.await()
                                 }
+
+                                if (goBackRequested) {
+                                    goBackRequested = false
+                                    if (currentIndex > 0) {
+                                        popLastSeenFromHistory(fullPath)
+                                        currentIndex--
+                                    } else {
+                                        val prevFromDisk = popPreviousFromSeenHistory(fullPath)
+                                        if (prevFromDisk != null && !isFileIgnored(prevFromDisk)) {
+                                            playlist.add(0, prevFromDisk)
+                                        }
+                                    }
+                                } else {
+                                    currentIndex++
+                                }
+
                             } catch (_: Throwable) {
+                                playlist.removeAt(currentIndex)
                                 continue
                             }
                         }
@@ -246,6 +291,7 @@ class MainActivity : AppCompatActivity() {
                         txtPhotoDate.visibility = View.GONE
                         txtPhotoLocation.visibility = View.GONE
                         btnDeletePhoto.visibility = View.GONE
+                        btnPreviousPhoto.visibility = View.GONE
                         txtBattery.text = "${getBatteryPercentage()} %"
                     }
                     delay(5000L)
@@ -293,6 +339,7 @@ class MainActivity : AppCompatActivity() {
             false
         }
     }
+
     private fun fetchHaEntityState(entityId: String): String? {
         return try {
             val url = URL("$haUrl/api/states/$entityId")
@@ -329,7 +376,6 @@ class MainActivity : AppCompatActivity() {
 
         return Pair(tempStr, iconRes)
     }
-
     private fun getAllImagesRecursive(share: DiskShare, currentFolder: String): List<String> {
         val imagePaths = mutableListOf<String>()
         for (item in share.list(currentFolder)) {
@@ -476,7 +522,59 @@ class MainActivity : AppCompatActivity() {
 
     private fun markFileAsSeen(path: String) {
         try {
-            File(filesDir, "seen_photos.txt").appendText("$path\n")
+            val seenFile = File(filesDir, "seen_photos.txt")
+            val lines = if (seenFile.exists()) seenFile.readLines().filter { it.isNotBlank() } else emptyList()
+            if (lines.lastOrNull() != path) {
+                seenFile.appendText("$path\n")
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun getSeenHistoryCount(): Int {
+        return try {
+            val seenFile = File(filesDir, "seen_photos.txt")
+            if (seenFile.exists()) seenFile.readLines().count { it.isNotBlank() } else 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun popLastSeenFromHistory(currentPath: String) {
+        try {
+            val seenFile = File(filesDir, "seen_photos.txt")
+            if (!seenFile.exists()) return
+            val lines = seenFile.readLines().filter { it.isNotBlank() }.toMutableList()
+            if (lines.lastOrNull() == currentPath) {
+                lines.removeAt(lines.lastIndex)
+                seenFile.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n")
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun popPreviousFromSeenHistory(currentPath: String): String? {
+        return try {
+            val seenFile = File(filesDir, "seen_photos.txt")
+            if (!seenFile.exists()) return null
+            val lines = seenFile.readLines().filter { it.isNotBlank() }.toMutableList()
+            if (lines.lastOrNull() == currentPath) {
+                lines.removeAt(lines.lastIndex)
+            }
+            val previous = lines.lastOrNull()
+            seenFile.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n")
+            previous
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun removeFileFromSeenHistory(path: String) {
+        try {
+            val seenFile = File(filesDir, "seen_photos.txt")
+            if (!seenFile.exists()) return
+            val lines = seenFile.readLines().filter { it.isNotBlank() && it != path }
+            seenFile.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n")
         } catch (_: Exception) {
         }
     }
