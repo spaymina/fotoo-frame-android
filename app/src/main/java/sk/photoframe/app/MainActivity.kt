@@ -190,9 +190,11 @@ class MainActivity : AppCompatActivity() {
 
             if (conn.responseCode == 200) {
                 val response = conn.inputStream.bufferedReader().use { it.readText() }
-                val state = JSONObject(response).optString("state", "")
-                if (state.isNotEmpty() && state != "unavailable" && state != "unknown") {
-                    "$state °C"
+                val stateStr = JSONObject(response).optString("state", "")
+                val tempDouble = stateStr.replace(",", ".").toDoubleOrNull()
+                if (tempDouble != null) {
+                    val rounded = Math.round(tempDouble)
+                    "$rounded °C"
                 } else null
             } else null
         } catch (_: Exception) {
