@@ -50,7 +50,7 @@ class MainActivity : AppCompatActivity() {
     // ==========================================
     private val haUrl = "http://10.0.100.9:8123"
     private val haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJlY2ZmYjg4NTljZDE0MDMzODM0ZWJkZDBmODM1OTBiYyIsImlhdCI6MTc5Nzg1NTA5NiwiZXhwIjoyMTEzMjE1MDk2fQ.kI5HcYFPFe6WFxYpUhr_lwrA2j8TKbVaSHslBRe7Ggc"
-    private val haTempEntity = "sensor.netatmo_okno_temperature"
+    private val haTempEntity = "weather.wan_met_no_50_9097785_14_8008877"
     private val haWeatherEntity = "weather.forecast_home" // uprav, ak sa tvoja weather entita volá inak
     // ==========================================
 
