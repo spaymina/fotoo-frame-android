@@ -109,7 +109,10 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         "Skryté (server nepovolil presun)"
                     }
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                    val toast = Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT)
+                    toast.show()
+                    delay(700L)
+                    toast.cancel()
                 }
             }
         }
