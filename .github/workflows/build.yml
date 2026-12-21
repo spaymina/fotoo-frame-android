@@ -1,0 +1,40 @@
+name: Build Fotoo Frame APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch: # Umožní spustiť build kedykoľvek ručne tlačidlom na GitHube
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Stiahnutie kódu
+        uses: actions/checkout@v4
+
+      - name: Nastavenie Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Práva na spustenie Gradle
+        run: chmod +x gradlew
+
+      - name: Získanie aktuálneho dátumu
+        id: date
+        run: echo "today=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
+
+      - name: Kompilácia APK
+        run: ./gradlew assembleDebug
+
+      - name: Premenovanie APK súboru
+        run: |
+          mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Fotoo-Frame-${{ steps.date.outputs.today }}.apk
+
+      - name: Nahratie hotového APK (Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fotoo-Frame-${{ steps.date.outputs.today }}
+          path: app/build/outputs/apk/debug/Fotoo-Frame-${{ steps.date.outputs.today }}.apk
