@@ -96,7 +96,7 @@ class MainActivity : AppCompatActivity() {
                             }
 
                             val (exifDate, exifLocation, orientation) = extractExifMetadata(bytes)
-                            val rawBitmap = decodeSampledBitmap(bytes, 1920, 1080)
+                            val rawBitmap = decodeSampledBitmap(bytes, 1920, 1080) ?: continue
                             val bitmap = if (rawBitmap != null) {
                                 rotateBitmapIfRequired(rawBitmap, orientation)
                             } else null
@@ -155,7 +155,7 @@ class MainActivity : AppCompatActivity() {
         val imagePaths = mutableListOf<String>()
         for (item in share.list(currentFolder)) {
             val name = item.fileName
-            if (name == "." || name == "..") continue
+if (name == "." || name == ".." || name.startsWith(".") || name.startsWith("$")) continue
 
             val fullPath = if (currentFolder.isEmpty()) name else "$currentFolder\\$name"
 
