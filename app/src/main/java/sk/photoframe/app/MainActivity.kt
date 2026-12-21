@@ -1,0 +1,181 @@
+package sk.fotooframe.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.BatteryManager
+import android.os.Bundle
+import android.view.View
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.exifinterface.media.ExifInterface
+import androidx.lifecycle.lifecycleScope
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.share.DiskShare
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.text.SimpleDateFormat
+import java.util.EnumSet
+import java.util.Locale
+
+class MainActivity : AppCompatActivity() {
+
+    // ==========================================
+    // NASTAVENIA TVOJHO SMB SERVERA
+    // ==========================================
+    private val smbHost = "10.0.100.4"
+    private val smbUser = "ubnt"
+    private val smbPass = "ubnt"
+    private val smbShareName = "10.0.100.4"
+    private val smbFolder = "" // nechaj prázdne pre root, alebo napr. "Dovolenka/2025"
+    private val slideIntervalMs = 15_000L // zmena fotky každých 5 sekúnd
+    // ==========================================
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        hideSystemUI()
+
+        val photoView = findViewById<ImageView>(R.id.photoView)
+        val txtPhotoName = findViewById<TextView>(R.id.txtPhotoName)
+        val txtPhotoDate = findViewById<TextView>(R.id.txtPhotoDate)
+        val txtBattery = findViewById<TextView>(R.id.txtBattery)
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                try {
+                    val client = SMBClient()
+                    client.connect(smbHost).use { connection ->
+                        val auth = AuthenticationContext(smbUser, smbPass.toCharArray(), "")
+                        val session = connection.authenticate(auth)
+                        val share = session.connectShare(smbShareName) as DiskShare
+
+                        val files = share.list(smbFolder)
+                            .map { it.fileName }
+                            .filter {
+                                val lower = it.lowercase()
+                                lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png")
+                            }
+                            .shuffled()
+
+                        if (files.isEmpty()) {
+                            withContext(Dispatchers.Main) {
+                                txtPhotoName.text = "V zložke sa nenašli žiadne fotky"
+                            }
+                            delay(10_000L)
+                        }
+
+                        for (fileName in files) {
+                            if (!isActive) break
+                            val fullPath = if (smbFolder.isEmpty()) fileName else "$smbFolder\\$fileName"
+
+                            val bytes = share.openFile(
+                                fullPath,
+                                EnumSet.of(AccessMask.GENERIC_READ),
+                                null,
+                                SMB2ShareAccess.ALL,
+                                SMB2CreateDisposition.FILE_OPEN,
+                                null
+                            ).use { file ->
+                                file.inputStream.readBytes()
+                            }
+
+                            val exifDate = extractFormattedExifDate(bytes)
+                            val bitmap = decodeSampledBitmap(bytes, 1920, 1080)
+                            val batPct = getBatteryPercentage()
+
+                            withContext(Dispatchers.Main) {
+                                photoView.animate().alpha(0f).setDuration(300).withEndAction {
+                                    photoView.setImageBitmap(bitmap)
+                                    photoView.animate().alpha(1f).setDuration(400).start()
+                                }.start()
+
+                                txtPhotoName.text = fileName.substringBeforeLast(".")
+                                if (exifDate != null) {
+                                    txtPhotoDate.visibility = View.VISIBLE
+                                    txtPhotoDate.text = exifDate
+                                } else {
+                                    txtPhotoDate.visibility = View.GONE
+                                }
+                                txtBattery.text = "$batPct %"
+                            }
+
+                            delay(slideIntervalMs)
+                        }
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        txtPhotoName.text = "Chyba pripojenia: ${e.localizedMessage ?: "Neznáma chyba"}"
+                        txtPhotoDate.visibility = View.GONE
+                        txtBattery.text = "${getBatteryPercentage()} %"
+                    }
+                    delay(5000L)
+                }
+            }
+        }
+    }
+
+    private fun extractFormattedExifDate(bytes: ByteArray): String? {
+        return try {
+            val exif = ExifInterface(ByteArrayInputStream(bytes))
+            val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                ?: return null
+
+            // Prevod zo štandardného EXIF formátu "2024:08:15 14:30:00" na "15. 8. 2024"
+            val parser = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+            val formatter = SimpleDateFormat("d. M. yyyy", Locale.getDefault())
+            val date = parser.parse(rawDate)
+            if (date != null) formatter.format(date) else rawDate
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeSampledBitmap(bytes: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+
+        var inSampleSize = 1
+        if (options.outHeight > reqHeight || options.outWidth > reqWidth) {
+            val halfHeight = options.outHeight / 2
+            val halfWidth = options.outWidth / 2
+            while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
+                inSampleSize *= 2
+            }
+        }
+
+        options.inJustDecodeBounds = false
+        options.inSampleSize = inSampleSize
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
+    private fun getBatteryPercentage(): Int {
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemUI()
+    }
+
+    private fun hideSystemUI() {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+    }
+}
