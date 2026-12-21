@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace 'sk.photoframe.app'
+    namespace 'sk.fotooframe.app'
     compileSdk 34
 
     defaultConfig {
-        applicationId "sk.photoframe.app"
+        applicationId "sk.fotooframe.app"
         minSdk 23
         targetSdk 34
         versionCode 1
