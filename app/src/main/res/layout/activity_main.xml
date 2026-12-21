@@ -4,6 +4,14 @@
     android:layout_height="match_parent"
     android:background="#000000"
     android:keepScreenOn="true">
+    
+    <!-- ROZMAZANÉ POZADIE (úplne vzadu) -->
+    <ImageView
+        android:id="@+id/bgBlurView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:alpha="0.45"
+        android:scaleType="centerCrop" />
 
     <!-- FOTKA -->
     <ImageView
