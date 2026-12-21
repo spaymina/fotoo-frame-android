@@ -33,11 +33,11 @@ class MainActivity : AppCompatActivity() {
     // NASTAVENIA TVOJHO SMB SERVERA
     // ==========================================
     private val smbHost = "10.0.100.4"
-    private val smbUser = "ubnt"
-    private val smbPass = "ubnt"
-    private val smbShareName = "10.0.100.4"
-    private val smbFolder = "" // nechaj prázdne pre root, alebo napr. "Dovolenka/2025"
-    private val slideIntervalMs = 15_000L // zmena fotky každých 5 sekúnd
+    private val smbUser = ""               // prázdne = automatický anonymný / guest prístup
+    private val smbPass = ""               // prázdne = automatický anonymný / guest prístup
+    private val smbShareName = "fotky"     // POZOR: uprav podľa presného názvu zdieľaného priečinka na serveri
+    private val smbFolder = ""             // nechaj prázdne pre root, alebo napr. "Dovolenka/2025"
+    private val slideIntervalMs = 5_000L   // zmena fotky každých 5 sekúnd
     // ==========================================
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         hideSystemUI()
 
+        val bgBlurView = findViewById<ImageView>(R.id.bgBlurView)
         val photoView = findViewById<ImageView>(R.id.photoView)
         val txtPhotoName = findViewById<TextView>(R.id.txtPhotoName)
         val txtPhotoDate = findViewById<TextView>(R.id.txtPhotoDate)
@@ -55,8 +56,17 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val client = SMBClient()
                     client.connect(smbHost).use { connection ->
-                        val auth = AuthenticationContext(smbUser, smbPass.toCharArray(), "")
-                        val session = connection.authenticate(auth)
+                        // Automatický fallback: ak sú meno/heslo prázdne, skúsi najprv anonymous() a pri zlyhaní guest()
+                        val session = if (smbUser.isEmpty()) {
+                            try {
+                                connection.authenticate(AuthenticationContext.anonymous())
+                            } catch (_: Exception) {
+                                connection.authenticate(AuthenticationContext.guest())
+                            }
+                        } else {
+                            connection.authenticate(AuthenticationContext(smbUser, smbPass.toCharArray(), ""))
+                        }
+
                         val share = session.connectShare(smbShareName) as DiskShare
 
                         val files = share.list(smbFolder)
@@ -91,9 +101,17 @@ class MainActivity : AppCompatActivity() {
 
                             val exifDate = extractFormattedExifDate(bytes)
                             val bitmap = decodeSampledBitmap(bytes, 1920, 1080)
+                            val blurBitmap = if (bitmap != null) {
+                                Bitmap.createScaledBitmap(bitmap, 16, 16, true)
+                            } else null
                             val batPct = getBatteryPercentage()
 
                             withContext(Dispatchers.Main) {
+                                bgBlurView.animate().alpha(0f).setDuration(300).withEndAction {
+                                    bgBlurView.setImageBitmap(blurBitmap)
+                                    bgBlurView.animate().alpha(0.45f).setDuration(400).start()
+                                }.start()
+
                                 photoView.animate().alpha(0f).setDuration(300).withEndAction {
                                     photoView.setImageBitmap(bitmap)
                                     photoView.animate().alpha(1f).setDuration(400).start()
@@ -131,7 +149,6 @@ class MainActivity : AppCompatActivity() {
                 ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
                 ?: return null
 
-            // Prevod zo štandardného EXIF formátu "2024:08:15 14:30:00" na "15. 8. 2024"
             val parser = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
             val formatter = SimpleDateFormat("d. M. yyyy", Locale.getDefault())
             val date = parser.parse(rawDate)
