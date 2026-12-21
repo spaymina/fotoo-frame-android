@@ -90,7 +90,9 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         val share = session.connectShare(smbShareName) as DiskShare
-                        val files = getAllImagesRecursive(share, smbFolder).shuffled()
+                        val allFiles = getAllImagesRecursive(share, smbFolder)
+                        val files = getUnseenShuffledFiles(allFiles)
+
 
                         if (files.isEmpty()) {
                             withContext(Dispatchers.Main) {
@@ -178,7 +180,13 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 }
 
+                                markFileAsSeen(fullPath) //
                                 delay(slideIntervalMs)
+                            } catch (_: Throwable) {
+                                continue
+                            }
+
+                            delay(slideIntervalMs)
                             } catch (_: Throwable) {
                                 continue
                             }
@@ -364,3 +372,21 @@ class MainActivity : AppCompatActivity() {
                 or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
     }
 }
+
+    private fun getUnseenShuffledFiles(allFiles: List<String>): List<String> {
+        val seenFile = java.io.File(filesDir, "seen_photos.txt")
+        val seenSet = if (seenFile.exists()) seenFile.readLines().toHashSet() else emptySet()
+
+        var unseen = allFiles.filter { it !in seenSet }
+        if (unseen.isEmpty() && allFiles.isNotEmpty()) {
+            seenFile.delete()
+            unseen = allFiles
+        }
+        return unseen.shuffled(java.security.SecureRandom())
+    }
+
+    private fun markFileAsSeen(path: String) {
+        try {
+            java.io.File(filesDir, "seen_photos.txt").appendText("$path\n")
+        } catch (_: Exception) {}
+    }
