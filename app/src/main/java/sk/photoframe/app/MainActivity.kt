@@ -46,11 +46,12 @@ class MainActivity : AppCompatActivity() {
     // ==========================================
 
     // ==========================================
-    // NASTAVENIA HOME ASSISTANT (TEPLOTA)
+    // NASTAVENIA HOME ASSISTANT (TEPLOTA + IKONA)
     // ==========================================
     private val haUrl = "http://10.0.100.9:8123"
-    private val haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI5YWM2ZDdjNTRiMDg0NWIxOTdjMDI0YTQ3ZTMyZDYxOCIsImlhdCI6MTc5Nzg1NDE0MiwiZXhwIjoyMTEzMjE0MTQyfQ.yODBHVPbtumN5T4ii8220u98si7MKGk8L72_TOmIC80"
+    private val haToken = "SEM_VLOZ_TVOJ_DLHY_TOKEN_Z_HA"
     private val haTempEntity = "sensor.netatmo_okno_temperature"
+    private val haWeatherEntity = "weather.forecast_home" // uprav, ak sa tvoja weather entita volá inak
     // ==========================================
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +65,7 @@ class MainActivity : AppCompatActivity() {
         val txtPhotoDate = findViewById<TextView>(R.id.txtPhotoDate)
         val txtPhotoLocation = findViewById<TextView>(R.id.txtPhotoLocation)
         val txtBattery = findViewById<TextView>(R.id.txtBattery)
+        val imgWeather = findViewById<ImageView>(R.id.imgWeather)
         val txtTemperature = findViewById<TextView>(R.id.txtTemperature)
 
         var currentMainBitmap: Bitmap? = null
@@ -115,7 +117,7 @@ class MainActivity : AppCompatActivity() {
                                 val bitmap = rotateBitmapIfRequired(rawBitmap, orientation)
                                 val blurBitmap = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
                                 val batPct = getBatteryPercentage()
-                                val tempStr = fetchHaTemperature()
+                                val (tempStr, weatherIconRes) = fetchHaWeatherAndTemp()
 
                                 withContext(Dispatchers.Main) {
                                     val oldMain = currentMainBitmap
@@ -153,6 +155,13 @@ class MainActivity : AppCompatActivity() {
 
                                     txtBattery.text = "$batPct %"
 
+                                    if (weatherIconRes != null) {
+                                        imgWeather.visibility = View.VISIBLE
+                                        imgWeather.setImageResource(weatherIconRes)
+                                    } else {
+                                        imgWeather.visibility = View.GONE
+                                    }
+
                                     if (tempStr != null) {
                                         txtTemperature.visibility = View.VISIBLE
                                         txtTemperature.text = tempStr
@@ -179,9 +188,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    private fun fetchHaTemperature(): String? {
+    private fun fetchHaEntityState(entityId: String): String? {
         return try {
-            val url = URL("$haUrl/api/states/$haTempEntity")
+            val url = URL("$haUrl/api/states/$entityId")
             val conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
             conn.setRequestProperty("Authorization", "Bearer $haToken")
@@ -190,16 +199,30 @@ class MainActivity : AppCompatActivity() {
 
             if (conn.responseCode == 200) {
                 val response = conn.inputStream.bufferedReader().use { it.readText() }
-                val stateStr = JSONObject(response).optString("state", "")
-                val tempDouble = stateStr.replace(",", ".").toDoubleOrNull()
-                if (tempDouble != null) {
-                    val rounded = Math.round(tempDouble)
-                    "$rounded °C"
-                } else null
+                val state = JSONObject(response).optString("state", "")
+                if (state.isNotEmpty() && state != "unavailable" && state != "unknown") state else null
             } else null
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun fetchHaWeatherAndTemp(): Pair<String?, Int?> {
+        val rawTemp = fetchHaEntityState(haTempEntity)
+        val tempStr = rawTemp?.replace(",", ".")?.toDoubleOrNull()?.let {
+            "${Math.round(it)} °C"
+        }
+
+        val weatherState = fetchHaEntityState(haWeatherEntity)?.lowercase()
+        val iconRes = when (weatherState) {
+            "sunny", "clear-night" -> R.drawable.ic_weather_sunny
+            "partlycloudy", "cloudy", "fog", "windy", "windy-variant" -> R.drawable.ic_weather_cloudy
+            "rainy", "pouring", "lightning", "lightning-rainy" -> R.drawable.ic_weather_rain
+            "snowy", "snowy-rainy", "hail" -> R.drawable.ic_weather_snow
+            else -> null
+        }
+
+        return Pair(tempStr, iconRes)
     }
 
     private fun getAllImagesRecursive(share: DiskShare, currentFolder: String): List<String> {
