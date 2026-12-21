@@ -24,7 +24,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.EnumSet
 import java.util.Locale
@@ -39,7 +42,15 @@ class MainActivity : AppCompatActivity() {
     private val smbPass = ""               // prázdne = automatický anonymný / guest prístup
     private val smbShareName = "USB_Fotky" // názov zdieľaného priečinka na serveri
     private val smbFolder = ""             // nechaj prázdne pre prehľadanie celého USB_Fotky
-    private val slideIntervalMs = 6_000L   // zmena fotky každých 5 sekúnd
+    private val slideIntervalMs = 5_000L   // zmena fotky každých 5 sekúnd
+    // ==========================================
+
+    // ==========================================
+    // NASTAVENIA HOME ASSISTANT (TEPLOTA)
+    // ==========================================
+    private val haUrl = "http://10.0.100.9:8123"
+    private val haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI5YWM2ZDdjNTRiMDg0NWIxOTdjMDI0YTQ3ZTMyZDYxOCIsImlhdCI6MTc5Nzg1NDE0MiwiZXhwIjoyMTEzMjE0MTQyfQ.yODBHVPbtumN5T4ii8220u98si7MKGk8L72_TOmIC80"
+    private val haTempEntity = "sensor.netatmo_okno_temperature"
     // ==========================================
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,7 +85,6 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         val share = session.connectShare(smbShareName) as DiskShare
-
                         val files = getAllImagesRecursive(share, smbFolder).shuffled()
 
                         if (files.isEmpty()) {
@@ -149,12 +159,10 @@ class MainActivity : AppCompatActivity() {
                                     } else {
                                         txtTemperature.visibility = View.GONE
                                     }
-
                                 }
 
                                 delay(slideIntervalMs)
                             } catch (_: Throwable) {
-                                // Ak jedna konkrétna fotka zlyhá (napr. je obrovská), len ju preskočí
                                 continue
                             }
                         }
@@ -171,12 +179,32 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+    private fun fetchHaTemperature(): String? {
+        return try {
+            val url = URL("$haUrl/api/states/$haTempEntity")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("Authorization", "Bearer $haToken")
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+
+            if (conn.responseCode == 200) {
+                val response = conn.inputStream.bufferedReader().use { it.readText() }
+                val state = JSONObject(response).optString("state", "")
+                if (state.isNotEmpty() && state != "unavailable" && state != "unknown") {
+                    "$state °C"
+                } else null
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun getAllImagesRecursive(share: DiskShare, currentFolder: String): List<String> {
         val imagePaths = mutableListOf<String>()
         for (item in share.list(currentFolder)) {
             val name = item.fileName
-if (name == "." || name == ".." || name.startsWith(".") || name.startsWith("$")) continue
+            if (name == "." || name == ".." || name.startsWith(".") || name.startsWith("$")) continue
 
             val fullPath = if (currentFolder.isEmpty()) name else "$currentFolder\\$name"
 
@@ -301,25 +329,5 @@ if (name == "." || name == ".." || name.startsWith(".") || name.startsWith("$"))
                 or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
-    }
-    private fun fetchHaTemperature(): String? {
-        return try {
-            val url = java.net.URL("$haUrl/api/states/$haTempEntity")
-            val conn = url.openConnection() as java.net.HttpURLConnection
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("Authorization", "Bearer $haToken")
-            conn.connectTimeout = 3000
-            conn.readTimeout = 3000
-
-            if (conn.responseCode == 200) {
-                val response = conn.inputStream.bufferedReader().use { it.readText() }
-                val state = org.json.JSONObject(response).optString("state", "")
-                if (state.isNotEmpty() && state != "unavailable" && state != "unknown") {
-                    "$state °C"
-                } else null
-            } else null
-        } catch (_: Exception) {
-            null
-        }
     }
 }
