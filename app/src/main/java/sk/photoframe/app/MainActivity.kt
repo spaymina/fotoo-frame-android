@@ -1,4 +1,4 @@
-package sk.fotooframe.app
+package sk.photoframe.app
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -26,8 +26,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.EnumSet
 import java.util.Locale
@@ -49,9 +51,9 @@ class MainActivity : AppCompatActivity() {
     // NASTAVENIA HOME ASSISTANT (TEPLOTA + IKONA)
     // ==========================================
     private val haUrl = "http://10.0.100.9:8123"
-    private val haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJlY2ZmYjg4NTljZDE0MDMzODM0ZWJkZDBmODM1OTBiYyIsImlhdCI6MTc5Nzg1NTA5NiwiZXhwIjoyMTEzMjE1MDk2fQ.kI5HcYFPFe6WFxYpUhr_lwrA2j8TKbVaSHslBRe7Ggc"
-    private val haTempEntity = "weather.wan_met_no_50_9097785_14_8008877"
-    private val haWeatherEntity = "weather.forecast_home" // uprav, ak sa tvoja weather entita volá inak
+    private val haToken = "SEM_VLOZ_TVOJ_DLHY_TOKEN_Z_HA"
+    private val haTempEntity = "sensor.netatmo_okno_temperature"
+    private val haWeatherEntity = "weather.wan_met_no_49_1297785_12_3408877"
     // ==========================================
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,7 +95,6 @@ class MainActivity : AppCompatActivity() {
                         val allFiles = getAllImagesRecursive(share, smbFolder)
                         val files = getUnseenShuffledFiles(allFiles)
 
-
                         if (files.isEmpty()) {
                             withContext(Dispatchers.Main) {
                                 txtPhotoName.text = "V zložke sa nenašli žiadne fotky"
@@ -122,6 +123,7 @@ class MainActivity : AppCompatActivity() {
                                 val bitmap = rotateBitmapIfRequired(rawBitmap, orientation)
                                 val blurBitmap = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
                                 val batPct = getBatteryPercentage()
+
                                 val now = System.currentTimeMillis()
                                 if (now - lastWeatherFetchTime >= 10 * 60 * 1000L || lastWeatherFetchTime == 0L) {
                                     cachedWeatherData = fetchHaWeatherAndTemp()
@@ -180,13 +182,8 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 }
 
-                                markFileAsSeen(fullPath) //
+                                markFileAsSeen(fullPath)
                                 delay(slideIntervalMs)
-                            } catch (_: Throwable) {
-                                continue
-                            }
-
-                            delay(slideIntervalMs)
                             } catch (_: Throwable) {
                                 continue
                             }
@@ -231,11 +228,11 @@ class MainActivity : AppCompatActivity() {
 
         val weatherState = fetchHaEntityState(haWeatherEntity)?.lowercase()
         val iconRes = when (weatherState) {
-            "sunny", "clear-night" -> R.drawable.ic_weather_sunny
-            "partlycloudy", "cloudy", "fog", "windy", "windy-variant" -> R.drawable.ic_weather_cloudy
+            "sunny", "clear", "clear-night" -> R.drawable.ic_weather_sunny
+            "partlycloudy", "cloudy", "overcast", "fog", "windy", "windy-variant" -> R.drawable.ic_weather_cloudy
             "rainy", "pouring", "lightning", "lightning-rainy" -> R.drawable.ic_weather_rain
             "snowy", "snowy-rainy", "hail" -> R.drawable.ic_weather_snow
-            else -> null
+            else -> if (tempStr != null) R.drawable.ic_weather_cloudy else null
         }
 
         return Pair(tempStr, iconRes)
@@ -371,10 +368,9 @@ class MainActivity : AppCompatActivity() {
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
     }
-}
 
     private fun getUnseenShuffledFiles(allFiles: List<String>): List<String> {
-        val seenFile = java.io.File(filesDir, "seen_photos.txt")
+        val seenFile = File(filesDir, "seen_photos.txt")
         val seenSet = if (seenFile.exists()) seenFile.readLines().toHashSet() else emptySet()
 
         var unseen = allFiles.filter { it !in seenSet }
@@ -382,11 +378,13 @@ class MainActivity : AppCompatActivity() {
             seenFile.delete()
             unseen = allFiles
         }
-        return unseen.shuffled(java.security.SecureRandom())
+        return unseen.shuffled(SecureRandom())
     }
 
     private fun markFileAsSeen(path: String) {
         try {
-            java.io.File(filesDir, "seen_photos.txt").appendText("$path\n")
-        } catch (_: Exception) {}
+            File(filesDir, "seen_photos.txt").appendText("$path\n")
+        } catch (_: Exception) {
+        }
     }
+}
