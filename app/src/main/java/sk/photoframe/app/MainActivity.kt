@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
         val txtPhotoDate = findViewById<TextView>(R.id.txtPhotoDate)
         val txtPhotoLocation = findViewById<TextView>(R.id.txtPhotoLocation)
         val txtBattery = findViewById<TextView>(R.id.txtBattery)
+        val txtTemperature = findViewById<TextView>(R.id.txtTemperature)
 
         var currentMainBitmap: Bitmap? = null
         var currentBlurBitmap: Bitmap? = null
@@ -104,6 +105,7 @@ class MainActivity : AppCompatActivity() {
                                 val bitmap = rotateBitmapIfRequired(rawBitmap, orientation)
                                 val blurBitmap = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
                                 val batPct = getBatteryPercentage()
+                                val tempStr = fetchHaTemperature()
 
                                 withContext(Dispatchers.Main) {
                                     val oldMain = currentMainBitmap
@@ -140,6 +142,14 @@ class MainActivity : AppCompatActivity() {
                                     }
 
                                     txtBattery.text = "$batPct %"
+
+                                    if (tempStr != null) {
+                                        txtTemperature.visibility = View.VISIBLE
+                                        txtTemperature.text = tempStr
+                                    } else {
+                                        txtTemperature.visibility = View.GONE
+                                    }
+
                                 }
 
                                 delay(slideIntervalMs)
@@ -291,5 +301,25 @@ if (name == "." || name == ".." || name.startsWith(".") || name.startsWith("$"))
                 or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+    }
+    private fun fetchHaTemperature(): String? {
+        return try {
+            val url = java.net.URL("$haUrl/api/states/$haTempEntity")
+            val conn = url.openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("Authorization", "Bearer $haToken")
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+
+            if (conn.responseCode == 200) {
+                val response = conn.inputStream.bufferedReader().use { it.readText() }
+                val state = org.json.JSONObject(response).optString("state", "")
+                if (state.isNotEmpty() && state != "unavailable" && state != "unknown") {
+                    "$state °C"
+                } else null
+            } else null
+        } catch (_: Exception) {
+            null
+        }
     }
 }
