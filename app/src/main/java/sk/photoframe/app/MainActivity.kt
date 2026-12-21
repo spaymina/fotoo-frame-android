@@ -36,8 +36,8 @@ class MainActivity : AppCompatActivity() {
     private val smbHost = "10.0.100.4"
     private val smbUser = ""               // prázdne = automatický anonymný / guest prístup
     private val smbPass = ""               // prázdne = automatický anonymný / guest prístup
-    private val smbShareName = "USB_Fotky"     // POZOR: uprav podľa presného názvu zdieľaného priečinka na serveri
-    private val smbFolder = ""             // nechaj prázdne pre root, alebo napr. "Dovolenka/2025"
+    private val smbShareName = "USB_Fotky" // názov zdieľaného priečinka na serveri
+    private val smbFolder = ""             // nechaj prázdne pre prehľadanie celého USB_Fotky
     private val slideIntervalMs = 5_000L   // zmena fotky každých 5 sekúnd
     // ==========================================
 
@@ -70,13 +70,7 @@ class MainActivity : AppCompatActivity() {
 
                         val share = session.connectShare(smbShareName) as DiskShare
 
-                        val files = share.list(smbFolder)
-                            .map { it.fileName }
-                            .filter {
-                                val lower = it.lowercase()
-                                lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png")
-                            }
-                            .shuffled()
+                        val files = getAllImagesRecursive(share, smbFolder).shuffled()
 
                         if (files.isEmpty()) {
                             withContext(Dispatchers.Main) {
@@ -85,9 +79,9 @@ class MainActivity : AppCompatActivity() {
                             delay(10_000L)
                         }
 
-                        for (fileName in files) {
+                        for (fullPath in files) {
                             if (!isActive) break
-                            val fullPath = if (smbFolder.isEmpty()) fileName else "$smbFolder\\$fileName"
+                            val fileName = fullPath.substringAfterLast("\\")
 
                             val bytes = share.openFile(
                                 fullPath,
@@ -152,12 +146,31 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+    private fun getAllImagesRecursive(share: DiskShare, currentFolder: String): List<String> {
+        val imagePaths = mutableListOf<String>()
+        for (item in share.list(currentFolder)) {
+            val name = item.fileName
+            if (name == "." || name == "..") continue
+
+            val fullPath = if (currentFolder.isEmpty()) name else "$currentFolder\\$name"
+
+            val isDirectory = (item.fileAttributes and 0x10L) != 0L
+            if (isDirectory) {
+                imagePaths.addAll(getAllImagesRecursive(share, fullPath))
+            } else {
+                val lower = name.lowercase()
+                if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")) {
+                    imagePaths.add(fullPath)
+                }
+            }
+        }
+        return imagePaths
+    }
 
     private fun extractExifMetadata(bytes: ByteArray): Pair<String?, String?> {
         return try {
             val exif = ExifInterface(ByteArrayInputStream(bytes))
 
-            // 1. Dátum vytvorenia
             val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                 ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
 
@@ -172,7 +185,6 @@ class MainActivity : AppCompatActivity() {
                 }
             } else null
 
-            // 2. Miesto vytvorenia (GPS -> Názov mesta/krajiny)
             val latLong = exif.latLong
             val locationName = if (latLong != null) {
                 try {
@@ -185,7 +197,6 @@ class MainActivity : AppCompatActivity() {
                         listOfNotNull(city, country).joinToString(", ").ifEmpty { null }
                     } else null
                 } catch (_: Exception) {
-                    // Ak tablet nemá prístup na internet pre preklad názvu mesta, vypíše aspoň súradnice
                     String.format(Locale.US, "%.4f, %.4f", latLong[0], latLong[1])
                 }
             } else null
@@ -216,19 +227,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun getBatteryPercentage(): Int {
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-}
-override fun onWindowFocusChanged(hasFocus: Boolean) {
-super.onWindowFocusChanged(hasFocus)
-if (hasFocus) hideSystemUI()
-}
-private fun hideSystemUI() {
-@Suppress("DEPRECATION")
-window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-or View.SYSTEM_UI_FLAG_FULLSCREEN
-or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
-}
+        return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemUI()
+    }
+
+    private fun hideSystemUI() {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+    }
 }
