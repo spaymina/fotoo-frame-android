@@ -77,6 +77,33 @@
             android:visibility="gone" />
     </LinearLayout>
 
+    <!-- VPRAVO HORE: TLAČIDLO SPÄŤ DO FULLY KIOSK -->
+    <FrameLayout
+        android:id="@+id/btnBackToFully"
+        android:layout_width="125dp"
+        android:layout_height="125dp"
+        android:layout_gravity="top|end"
+        android:clickable="true"
+        android:contentDescription="Späť do Fully Kiosk"
+        android:focusable="true">
+
+        <!-- Kruhový tieň pod ikonou (86x86 dp) -->
+        <View
+            android:layout_width="86dp"
+            android:layout_height="86dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_trash_circle" />
+
+        <!-- Ikona návratu / domček (45x45 dp) -->
+        <ImageView
+            android:layout_width="45dp"
+            android:layout_height="45dp"
+            android:layout_gravity="center"
+            android:alpha="0.80"
+            android:src="@drawable/ic_home_clean"
+            android:tint="#38BDF8" />
+    </FrameLayout>
+
     <!-- VĽAVO DOLE: KÔŠ A ŠÍPKA SPÄŤ VEDĽA SEBA -->
     <LinearLayout
         android:layout_width="wrap_content"
