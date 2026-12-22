@@ -1,6 +1,7 @@
 package sk.fotooframe.app
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -85,7 +86,16 @@ class MainActivity : AppCompatActivity() {
         val btnDeletePhoto = findViewById<View>(R.id.btnDeletePhoto)
         val btnPreviousPhoto = findViewById<View>(R.id.btnPreviousPhoto)
         val centerSkipZone = findViewById<View>(R.id.centerSkipZone)
-
+        val btnBackToFully = findViewById<View>(R.id.btnBackToFully)
+        
+        btnBackToFully.setOnClickListener {
+            val launchIntent = packageManager.getLaunchIntentForPackage("de.ozerov.fully")
+            if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                startActivity(launchIntent)
+            }
+            finish()
+        }
         centerSkipZone.setOnClickListener {
             if (currentPhotoPath != null) {
                 goBackRequested = false
