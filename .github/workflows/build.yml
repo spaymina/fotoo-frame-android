@@ -44,3 +44,12 @@ jobs:
           tag_name: v-${{ steps.date.outputs.today }}
           name: Fotoo Frame (${{ steps.date.outputs.today }})
           files: app/build/outputs/apk/debug/Fotoo-Frame-${{ steps.date.outputs.today }}.apk
+
+      - name: Keep only last 5 workflow runs
+        if: always()
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          retain_days: 0
+          keep_minimum_runs: 5
