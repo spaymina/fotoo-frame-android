@@ -466,17 +466,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolveLocationName(lat: Double, lon: Double): String {
-        val cacheDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "Fotoo-Location-Cache")
-        if (!cacheDir.exists()) cacheDir.mkdirs()
-        val cacheFile = File(cacheDir, "fotoo-loc-cache.txt")
+        val remoteCachePath = "$trashFolderName\\fotoo-loc-cache.txt"
 
         if (!locationCacheLoaded) {
             locationCacheLoaded = true
             try {
-                if (cacheFile.exists()) {
-                    cacheFile.readLines().forEach { line ->
-                        val parts = line.split("|", limit = 2)
-                        if (parts.size == 2) locationCache[parts[0]] = parts[1]
+                activeShare?.let { share ->
+                    synchronized(share) {
+                        if (share.fileExists(remoteCachePath)) {
+                            val text = share.openFile(
+                                remoteCachePath,
+                                EnumSet.of(AccessMask.GENERIC_READ),
+                                null,
+                                SMB2ShareAccess.ALL,
+                                SMB2CreateDisposition.FILE_OPEN,
+                                null
+                            ).use { it.inputStream.bufferedReader().readText() }
+
+                            text.lines().forEach { line ->
+                                val parts = line.split("|", limit = 2)
+                                if (parts.size == 2) locationCache[parts[0]] = parts[1]
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -503,7 +514,7 @@ class MainActivity : AppCompatActivity() {
 
         if (googleResult != null) {
             locationCache[cacheKey] = googleResult
-            try { cacheFile.appendText("$cacheKey|$googleResult\n") } catch (_: Exception) {}
+            appendLocationToSmb(remoteCachePath, "$cacheKey|$googleResult\n")
             return googleResult
         }
 
@@ -539,11 +550,31 @@ class MainActivity : AppCompatActivity() {
 
         if (osmResult != null) {
             locationCache[cacheKey] = osmResult
-            try { cacheFile.appendText("$cacheKey|$osmResult\n") } catch (_: Exception) {}
+            appendLocationToSmb(remoteCachePath, "$cacheKey|$osmResult\n")
             return osmResult
         }
 
         return String.format(Locale.US, "%.4f, %.4f", lat, lon)
+    }
+
+    private fun appendLocationToSmb(remotePath: String, line: String) {
+        try {
+            activeShare?.let { share ->
+                synchronized(share) {
+                    share.openFile(
+                        remotePath,
+                        EnumSet.of(AccessMask.FILE_APPEND_DATA, AccessMask.GENERIC_WRITE),
+                        null,
+                        SMB2ShareAccess.ALL,
+                        SMB2CreateDisposition.FILE_OPEN_IF,
+                        null
+                    ).use { file ->
+                        file.outputStream.use { it.write(line.toByteArray(Charsets.UTF_8)) }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun rotateBitmapIfRequired(bitmap: Bitmap, orientation: Int): Bitmap {
