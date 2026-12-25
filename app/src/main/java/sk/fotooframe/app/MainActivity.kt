@@ -52,7 +52,7 @@ class MainActivity : AppCompatActivity() {
     private val haUrl = "http://10.0.100.9:8123"
     private val haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI4Y2UyYzZkOTdhNGM0NDJlODNjODVhZWNlYmRlYjZmMiIsImlhdCI6MTc5Nzg1ODA0OSwiZXhwIjoyMTEzMjE4MDQ5fQ.99aeSHKVyZMBbAlE881JR_vGSwVfo_IoSSjxYg0vx_Q"
     private val haTempEntity = "sensor.netatmo_okno_temperature"
-    private val haWeatherEntity = "weather.wan_met_no_50_9097785_14_8008877"
+    private val haWeatherEntity = "weather.wan_met_no_50_14"
 
     @Volatile
     private var currentPhotoPath: String? = null
