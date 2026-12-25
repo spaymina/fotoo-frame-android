@@ -8,7 +8,6 @@ import android.graphics.Matrix
 import android.location.Geocoder
 import android.os.BatteryManager
 import android.os.Bundle
-import android.os.Environment
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
@@ -24,6 +23,7 @@ import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.share.DiskShare
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -52,7 +52,21 @@ class MainActivity : AppCompatActivity() {
     private val haUrl = "http://10.0.100.9:8123"
     private val haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI4Y2UyYzZkOTdhNGM0NDJlODNjODVhZWNlYmRlYjZmMiIsImlhdCI6MTc5Nzg1ODA0OSwiZXhwIjoyMTEzMjE4MDQ5fQ.99aeSHKVyZMBbAlE881JR_vGSwVfo_IoSSjxYg0vx_Q"
     private val haTempEntity = "sensor.netatmo_okno_temperature"
-    private val haWeatherEntity = "weather.wan_met_no_50_14"
+    private val haWeatherEntity = "weather.wan_met_no_50_9097785_14_8008877"
+
+    private data class PreloadedSlide(
+        val fullPath: String,
+        val fileName: String,
+        val bitmap: Bitmap,
+        val blurBitmap: Bitmap,
+        val exifDate: String?,
+        val exifLocation: String?
+    ) {
+        fun recycle() {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            if (!blurBitmap.isRecycled) blurBitmap.recycle()
+        }
+    }
 
     @Volatile
     private var currentPhotoPath: String? = null
@@ -65,9 +79,6 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var goBackRequested = false
-
-    @Volatile
-    private var activeShare: DiskShare? = null
 
     private var cachedIgnoredSet: MutableSet<String>? = null
     private var cachedSeenList: MutableList<String>? = null
@@ -122,8 +133,9 @@ class MainActivity : AppCompatActivity() {
                 skipCurrentSlideSignal?.complete(true)
             }
         }
-        var currentMainBitmap: Bitmap? = null
-        var currentBlurBitmap: Bitmap? = null
+        val historyBuffer = mutableListOf<PreloadedSlide>()
+        var historyCursor = -1
+        val preloadChannel = Channel<PreloadedSlide>(3)
 
         var lastWeatherFetchTime = 0L
         var cachedWeatherData: Pair<String?, Int?> = Pair(null, null)
@@ -133,6 +145,12 @@ class MainActivity : AppCompatActivity() {
             currentPhotoPath = null
             goBackRequested = false
             skipRequestedEarly = false
+
+            if (historyCursor in historyBuffer.indices) {
+                val removed = historyBuffer.removeAt(historyCursor)
+                removed.recycle()
+                historyCursor--
+            }
 
             skipCurrentSlideSignal?.complete(true)
 
@@ -155,6 +173,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Vlákno 1: Na pozadí stále dopĺňa zásobník 3 fotiek dopredu
         lifecycleScope.launch(Dispatchers.IO) {
             while (isActive) {
                 try {
@@ -171,17 +190,11 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         val share = session.connectShare(smbShareName) as DiskShare
-                        activeShare = share
-
-                        synchronized(share) {
-                            if (!share.folderExists(trashFolderName)) {
-                                share.mkdir(trashFolderName)
-                            }
+                        if (!share.folderExists(trashFolderName)) {
+                            share.mkdir(trashFolderName)
                         }
 
-                        val allFiles = synchronized(share) {
-                            getAllImagesRecursive(share, smbFolder)
-                        }
+                        val allFiles = getAllImagesRecursive(share, smbFolder)
                         val playlist = getUnseenShuffledFiles(allFiles).toMutableList()
 
                         if (playlist.isEmpty()) {
@@ -193,141 +206,35 @@ class MainActivity : AppCompatActivity() {
                             delay(10_000L)
                         }
 
-                        var currentIndex = 0
-                        while (isActive && currentIndex < playlist.size) {
-                            val fullPath = playlist[currentIndex]
-
-                            if (isFileIgnored(fullPath)) {
-                                playlist.removeAt(currentIndex)
-                                continue
-                            }
+                        for (fullPath in playlist) {
+                            if (!isActive) break
+                            if (isFileIgnored(fullPath)) continue
 
                             try {
                                 val fileName = fullPath.substringAfterLast("\\")
-
-                                val bytes = synchronized(share) {
-                                    share.openFile(
-                                        fullPath,
-                                        EnumSet.of(AccessMask.GENERIC_READ),
-                                        null,
-                                        SMB2ShareAccess.ALL,
-                                        SMB2CreateDisposition.FILE_OPEN,
-                                        null
-                                    ).use { file ->
-                                        file.inputStream.readBytes()
-                                    }
-                                }
+                                val bytes = share.openFile(
+                                    fullPath,
+                                    EnumSet.of(AccessMask.GENERIC_READ),
+                                    null,
+                                    SMB2ShareAccess.ALL,
+                                    SMB2CreateDisposition.FILE_OPEN,
+                                    null
+                                ).use { it.inputStream.readBytes() }
 
                                 val (exifDate, exifLocation, orientation) = extractExifMetadata(bytes)
-                                val rawBitmap = decodeSampledBitmap(bytes, 1280, 800)
-                                if (rawBitmap == null) {
-                                    playlist.removeAt(currentIndex)
-                                    continue
-                                }
+                                val rawBitmap = decodeSampledBitmap(bytes, 1280, 800) ?: continue
                                 val bitmap = rotateBitmapIfRequired(rawBitmap, orientation)
                                 val blurBitmap = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
-                                val batPct = getBatteryPercentage()
-                                val now = System.currentTimeMillis()
-                                if (now - lastWeatherFetchTime >= 10 * 60 * 1000L || lastWeatherFetchTime == 0L) {
-                                    cachedWeatherData = fetchHaWeatherAndTemp()
-                                    lastWeatherFetchTime = now
-                                }
-                                val (tempStr, weatherIconRes) = cachedWeatherData
 
-                                currentPhotoPath = fullPath
-                                val slideSignal = CompletableDeferred<Boolean>()
-                                if (skipRequestedEarly) {
-                                    skipRequestedEarly = false
-                                    slideSignal.complete(true)
-                                }
-                                skipCurrentSlideSignal = slideSignal
-
-                                markFileAsSeen(fullPath)
-                                val hasHistory = currentIndex > 0 || getSeenHistoryCount() > 1
-
-                                withContext(Dispatchers.Main) {
-                                    val oldMain = currentMainBitmap
-                                    val oldBlur = currentBlurBitmap
-                                    currentMainBitmap = bitmap
-                                    currentBlurBitmap = blurBitmap
-
-                                    bgBlurView.setImageBitmap(blurBitmap)
-                                    bgBlurView.alpha = 0.45f
-                                    if (oldBlur != null && !oldBlur.isRecycled) oldBlur.recycle()
-
-                                    photoView.animate().cancel()
-                                    photoView.visibility = View.VISIBLE
-                                    photoView.animate().alpha(0f).setDuration(200).withEndAction {
-                                        photoView.setImageBitmap(bitmap)
-                                        photoView.animate().alpha(1f).setDuration(250).start()
-                                        if (oldMain != null && !oldMain.isRecycled) oldMain.recycle()
-                                    }.start()
-
-                                    txtPhotoName.text = fileName.substringBeforeLast(".")
-                                    btnDeletePhoto.visibility = View.VISIBLE
-                                    btnPreviousPhoto.visibility = if (hasHistory) View.VISIBLE else View.GONE
-
-                                    if (exifDate != null) {
-                                        txtPhotoDate.visibility = View.VISIBLE
-                                        txtPhotoDate.text = exifDate
-                                    } else {
-                                        txtPhotoDate.visibility = View.GONE
-                                    }
-
-                                    if (exifLocation != null) {
-                                        txtPhotoLocation.visibility = View.VISIBLE
-                                        txtPhotoLocation.text = exifLocation
-                                    } else {
-                                        txtPhotoLocation.visibility = View.GONE
-                                    }
-
-                                    txtBattery.text = "$batPct %"
-
-                                    if (weatherIconRes != null) {
-                                        imgWeather.visibility = View.VISIBLE
-                                        imgWeather.setImageResource(weatherIconRes)
-                                    } else {
-                                        imgWeather.visibility = View.GONE
-                                    }
-
-                                    if (tempStr != null) {
-                                        txtTemperature.visibility = View.VISIBLE
-                                        txtTemperature.text = tempStr
-                                    } else {
-                                        txtTemperature.visibility = View.GONE
-                                    }
-                                }
-
-                                withTimeoutOrNull(slideIntervalMs) {
-                                    slideSignal.await()
-                                }
-                                skipCurrentSlideSignal = null
-
-                                if (goBackRequested) {
-                                    goBackRequested = false
-                                    if (currentIndex > 0) {
-                                        popLastSeenFromHistory(fullPath)
-                                        currentIndex--
-                                    } else {
-                                        val prevFromDisk = popPreviousFromSeenHistory(fullPath)
-                                        if (prevFromDisk != null && !isFileIgnored(prevFromDisk)) {
-                                            playlist.add(0, prevFromDisk)
-                                        }
-                                    }
-                                } else {
-                                    currentIndex++
-                                }
-
+                                preloadChannel.send(
+                                    PreloadedSlide(fullPath, fileName, bitmap, blurBitmap, exifDate, exifLocation)
+                                )
                             } catch (_: Throwable) {
-                                skipCurrentSlideSignal = null
-                                playlist.removeAt(currentIndex)
                                 continue
                             }
                         }
                     }
                 } catch (e: Throwable) {
-                    activeShare = null
-                    skipCurrentSlideSignal = null
                     withContext(Dispatchers.Main) {
                         txtPhotoName.text = "Chyba pripojenia: ${e.localizedMessage ?: e.javaClass.simpleName}"
                         txtPhotoDate.visibility = View.GONE
@@ -340,14 +247,126 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        // Vlákno 2: Okamžité premietanie z prednačítaných fotiek + 3 kroky histórie späť
+        lifecycleScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val slide: PreloadedSlide = if (historyCursor + 1 < historyBuffer.size) {
+                    historyCursor++
+                    historyBuffer[historyCursor]
+                } else {
+                    val fresh = preloadChannel.receive()
+                    if (isFileIgnored(fresh.fullPath)) {
+                        fresh.recycle()
+                        continue
+                    }
+                    historyBuffer.add(fresh)
+                    if (historyBuffer.size > 4) {
+                        historyBuffer.removeAt(0).recycle()
+                    }
+                    historyCursor = historyBuffer.lastIndex
+                    fresh
+                }
+
+                val batPct = getBatteryPercentage()
+                val now = System.currentTimeMillis()
+                if (now - lastWeatherFetchTime >= 10 * 60 * 1000L || lastWeatherFetchTime == 0L) {
+                    cachedWeatherData = fetchHaWeatherAndTemp()
+                    lastWeatherFetchTime = now
+                }
+                val (tempStr, weatherIconRes) = cachedWeatherData
+
+                currentPhotoPath = slide.fullPath
+                val slideSignal = CompletableDeferred<Boolean>()
+                if (skipRequestedEarly) {
+                    skipRequestedEarly = false
+                    slideSignal.complete(true)
+                }
+                skipCurrentSlideSignal = slideSignal
+
+                markFileAsSeen(slide.fullPath)
+                val canGoBack = historyCursor > 0
+
+                withContext(Dispatchers.Main) {
+                    bgBlurView.setImageBitmap(slide.blurBitmap)
+                    bgBlurView.alpha = 0.45f
+
+                    photoView.animate().cancel()
+                    photoView.alpha = 1f
+                    photoView.setImageBitmap(slide.bitmap)
+
+                    txtPhotoName.text = slide.fileName.substringBeforeLast(".")
+                    btnDeletePhoto.visibility = View.VISIBLE
+                    btnPreviousPhoto.visibility = if (canGoBack) View.VISIBLE else View.GONE
+
+                    if (slide.exifDate != null) {
+                        txtPhotoDate.visibility = View.VISIBLE
+                        txtPhotoDate.text = slide.exifDate
+                    } else {
+                        txtPhotoDate.visibility = View.GONE
+                    }
+
+                    if (slide.exifLocation != null) {
+                        txtPhotoLocation.visibility = View.VISIBLE
+                        txtPhotoLocation.text = slide.exifLocation
+                    } else {
+                        txtPhotoLocation.visibility = View.GONE
+                    }
+
+                    txtBattery.text = "$batPct %"
+
+                    if (weatherIconRes != null) {
+                        imgWeather.visibility = View.VISIBLE
+                        imgWeather.setImageResource(weatherIconRes)
+                    } else {
+                        imgWeather.visibility = View.GONE
+                    }
+
+                    if (tempStr != null) {
+                        txtTemperature.visibility = View.VISIBLE
+                        txtTemperature.text = tempStr
+                    } else {
+                        txtTemperature.visibility = View.GONE
+                    }
+                }
+
+                withTimeoutOrNull(slideIntervalMs) {
+                    slideSignal.await()
+                }
+                skipCurrentSlideSignal = null
+
+                if (goBackRequested) {
+                    goBackRequested = false
+                    if (historyCursor > 0) {
+                        historyCursor -= 2
+                    }
+                }
+            }
+        }
     }
+
+    private fun connectToSmbShare(): Pair<com.hierynomus.smbj.connection.Connection, DiskShare> {
+        val client = SMBClient()
+        val connection = client.connect(smbHost)
+        val session = if (smbUser.isEmpty()) {
+            try {
+                connection.authenticate(AuthenticationContext.anonymous())
+            } catch (_: Exception) {
+                connection.authenticate(AuthenticationContext.guest())
+            }
+        } else {
+            connection.authenticate(AuthenticationContext(smbUser, smbPass.toCharArray(), ""))
+        }
+        val share = session.connectShare(smbShareName) as DiskShare
+        return Pair(connection, share)
+    }
+
     private fun movePhotoToTrashOnSmb(fullPath: String): String? {
         return try {
-            val share = activeShare ?: return "Nie je aktívne spojenie so serverom"
-            val baseName = fullPath.substringAfterLast("\\")
-            val targetPath = "$trashFolderName\\$baseName"
+            val (connection, share) = connectToSmbShare()
+            connection.use {
+                val baseName = fullPath.substringAfterLast("\\")
+                val targetPath = "$trashFolderName\\$baseName"
 
-            synchronized(share) {
                 share.openFile(
                     fullPath,
                     EnumSet.of(AccessMask.DELETE),
@@ -427,6 +446,7 @@ class MainActivity : AppCompatActivity() {
         }
         return imagePaths
     }
+
     private fun extractExifMetadata(bytes: ByteArray): Triple<String?, String?, Int> {
         return try {
             val exif = ExifInterface(ByteArrayInputStream(bytes))
@@ -467,22 +487,21 @@ class MainActivity : AppCompatActivity() {
         if (!locationCacheLoaded) {
             locationCacheLoaded = true
             try {
-                activeShare?.let { share ->
-                    synchronized(share) {
-                        if (share.fileExists(remoteCachePath)) {
-                            val text = share.openFile(
-                                remoteCachePath,
-                                EnumSet.of(AccessMask.GENERIC_READ),
-                                null,
-                                SMB2ShareAccess.ALL,
-                                SMB2CreateDisposition.FILE_OPEN,
-                                null
-                            ).use { it.inputStream.bufferedReader().readText() }
+                val (connection, share) = connectToSmbShare()
+                connection.use {
+                    if (share.fileExists(remoteCachePath)) {
+                        val text = share.openFile(
+                            remoteCachePath,
+                            EnumSet.of(AccessMask.GENERIC_READ),
+                            null,
+                            SMB2ShareAccess.ALL,
+                            SMB2CreateDisposition.FILE_OPEN,
+                            null
+                        ).use { it.inputStream.bufferedReader().readText() }
 
-                            text.lines().forEach { line ->
-                                val parts = line.split("|", limit = 2)
-                                if (parts.size == 2) locationCache[parts[0]] = parts[1]
-                            }
+                        text.lines().forEach { line ->
+                            val parts = line.split("|", limit = 2)
+                            if (parts.size == 2) locationCache[parts[0]] = parts[1]
                         }
                     }
                 }
@@ -555,18 +574,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun appendLocationToSmb(remotePath: String, line: String) {
         try {
-            activeShare?.let { share ->
-                synchronized(share) {
-                    share.openFile(
-                        remotePath,
-                        EnumSet.of(AccessMask.FILE_APPEND_DATA, AccessMask.GENERIC_WRITE),
-                        null,
-                        SMB2ShareAccess.ALL,
-                        SMB2CreateDisposition.FILE_OPEN_IF,
-                        null
-                    ).use { file ->
-                        file.outputStream.use { it.write(line.toByteArray(Charsets.UTF_8)) }
-                    }
+            val (connection, share) = connectToSmbShare()
+            connection.use {
+                share.openFile(
+                    remotePath,
+                    EnumSet.of(AccessMask.FILE_APPEND_DATA, AccessMask.GENERIC_WRITE),
+                    null,
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN_IF,
+                    null
+                ).use { file ->
+                    file.outputStream.use { it.write(line.toByteArray(Charsets.UTF_8)) }
                 }
             }
         } catch (_: Exception) {
@@ -680,26 +698,6 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
             }
         }
-    }
-
-    private fun getSeenHistoryCount(): Int = loadSeenList().size
-
-    private fun popLastSeenFromHistory(currentPath: String) {
-        val list = loadSeenList()
-        if (list.lastOrNull() == currentPath) {
-            list.removeAt(list.lastIndex)
-            saveSeenList(list)
-        }
-    }
-
-    private fun popPreviousFromSeenHistory(currentPath: String): String? {
-        val list = loadSeenList()
-        if (list.lastOrNull() == currentPath) {
-            list.removeAt(list.lastIndex)
-        }
-        val previous = list.lastOrNull()
-        saveSeenList(list)
-        return previous
     }
 
     private fun removeFileFromSeenHistory(path: String) {
