@@ -1,4 +1,4 @@
-package sk.photoframe.app
+package sk.fotooframe.app
 
 import android.content.Context
 import android.content.Intent
