@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.location.Geocoder
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.Environment
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
@@ -40,26 +41,18 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
-    // ==========================================
-    // NASTAVENIA TVOJHO SMB SERVERA
-    // ==========================================
     private val smbHost = "10.0.100.4"
-    private val smbUser = ""               // prázdne = automatický anonymný / guest prístup
-    private val smbPass = ""               // prázdne = automatický anonymný / guest prístup
-    private val smbShareName = "USB_Fotky" // názov zdieľaného priečinka na serveri
-    private val smbFolder = ""             // nechaj prázdne pre prehľadanie celého USB_Fotky
-    private val slideIntervalMs = 6_000L   // zmena fotky každých 6 sekúnd
+    private val smbUser = ""
+    private val smbPass = ""
+    private val smbShareName = "USB_Fotky"
+    private val smbFolder = ""
+    private val slideIntervalMs = 6_000L
     private val trashFolderName = "_vyradene"
-    // ==========================================
 
-    // ==========================================
-    // NASTAVENIA HOME ASSISTANT (TEPLOTA + IKONA)
-    // ==========================================
     private val haUrl = "http://10.0.100.9:8123"
     private val haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI4Y2UyYzZkOTdhNGM0NDJlODNjODVhZWNlYmRlYjZmMiIsImlhdCI6MTc5Nzg1ODA0OSwiZXhwIjoyMTEzMjE4MDQ5fQ.99aeSHKVyZMBbAlE881JR_vGSwVfo_IoSSjxYg0vx_Q"
     private val haTempEntity = "sensor.netatmo_okno_temperature"
     private val haWeatherEntity = "weather.wan_met_no_50_9097785_14_8008877"
-    // ==========================================
 
     @Volatile
     private var currentPhotoPath: String? = null
@@ -79,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private var cachedIgnoredSet: MutableSet<String>? = null
     private var cachedSeenList: MutableList<String>? = null
     private val locationCache = mutableMapOf<String, String>()
+    private var locationCacheLoaded = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,7 +122,6 @@ class MainActivity : AppCompatActivity() {
                 skipCurrentSlideSignal?.complete(true)
             }
         }
-
         var currentMainBitmap: Bitmap? = null
         var currentBlurBitmap: Bitmap? = null
 
@@ -387,8 +380,8 @@ class MainActivity : AppCompatActivity() {
             val conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
             conn.setRequestProperty("Authorization", "Bearer $haToken")
-            conn.connectTimeout = 1500
-            conn.readTimeout = 1500
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
 
             if (conn.responseCode == 200) {
                 val response = conn.inputStream.bufferedReader().use { it.readText() }
@@ -438,7 +431,6 @@ class MainActivity : AppCompatActivity() {
         }
         return imagePaths
     }
-
     private fun extractExifMetadata(bytes: ByteArray): Triple<String?, String?, Int> {
         return try {
             val exif = ExifInterface(ByteArrayInputStream(bytes))
@@ -474,6 +466,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolveLocationName(lat: Double, lon: Double): String {
+        val cacheDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "Fotoo-Location-Cache")
+        if (!cacheDir.exists()) cacheDir.mkdirs()
+        val cacheFile = File(cacheDir, "fotoo-loc-cache.txt")
+
+        if (!locationCacheLoaded) {
+            locationCacheLoaded = true
+            try {
+                if (cacheFile.exists()) {
+                    cacheFile.readLines().forEach { line ->
+                        val parts = line.split("|", limit = 2)
+                        if (parts.size == 2) locationCache[parts[0]] = parts[1]
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
         val cacheKey = String.format(Locale.US, "%.2f,%.2f", lat, lon)
         locationCache[cacheKey]?.let { return it }
 
@@ -494,17 +503,18 @@ class MainActivity : AppCompatActivity() {
 
         if (googleResult != null) {
             locationCache[cacheKey] = googleResult
+            try { cacheFile.appendText("$cacheKey|$googleResult\n") } catch (_: Exception) {}
             return googleResult
         }
 
         val osmResult = try {
-            val osmBase = "https://nominatim.openstreetmap.org/reverse"
+            val osmBase = "https://nominatim." + "openstreetmap.org/reverse"
             val url = URL("$osmBase?format=json&lat=$lat&lon=$lon&zoom=10&accept-language=sk")
             val conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
             conn.setRequestProperty("User-Agent", "FotoFrameApp/1.0")
-            conn.connectTimeout = 3000
-            conn.readTimeout = 3000
+            conn.connectTimeout = 1000
+            conn.readTimeout = 1000
 
             if (conn.responseCode == 200) {
                 val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
@@ -529,6 +539,7 @@ class MainActivity : AppCompatActivity() {
 
         if (osmResult != null) {
             locationCache[cacheKey] = osmResult
+            try { cacheFile.appendText("$cacheKey|$osmResult\n") } catch (_: Exception) {}
             return osmResult
         }
 
