@@ -46,11 +46,20 @@ jobs:
           name: Fotoo Frame (${{ steps.date.outputs.today }})
           files: app/build/outputs/apk/debug/Fotoo-Frame-${{ steps.date.outputs.today }}.apk
 
-      - name: Keep only last 5 workflow runs
+      - name: Keep only last 3 workflow runs
         if: always()
         uses: Mattraks/delete-workflow-runs@v2
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
           retain_days: 0
-          keep_minimum_runs: 5
+          keep_minimum_runs: 3
+
+      - name: Ponechať iba 2 najnovšie Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[2:][].tagName' | while read -r tag; do
+            echo "Mažem starý release a tag: $tag"
+            gh release delete "$tag" --yes --cleanup-tag
+          done
