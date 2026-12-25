@@ -134,11 +134,6 @@ class MainActivity : AppCompatActivity() {
             goBackRequested = false
             skipRequestedEarly = false
 
-            photoView.animate().cancel()
-            photoView.visibility = View.INVISIBLE
-            btnDeletePhoto.visibility = View.GONE
-            txtPhotoName.text = "Presúvam do $trashFolderName..."
-
             skipCurrentSlideSignal?.complete(true)
 
             lifecycleScope.launch(Dispatchers.IO) {
