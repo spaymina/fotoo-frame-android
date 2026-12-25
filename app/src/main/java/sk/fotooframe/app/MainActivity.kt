@@ -135,7 +135,7 @@ class MainActivity : AppCompatActivity() {
             skipRequestedEarly = false
 
             photoView.animate().cancel()
-            photoView.alpha = 0.15f
+            photoView.visibility = View.INVISIBLE
             btnDeletePhoto.visibility = View.GONE
             txtPhotoName.text = "Presúvam do $trashFolderName..."
 
@@ -261,6 +261,7 @@ class MainActivity : AppCompatActivity() {
                                     if (oldBlur != null && !oldBlur.isRecycled) oldBlur.recycle()
 
                                     photoView.animate().cancel()
+                                    photoView.visibility = View.VISIBLE
                                     photoView.animate().alpha(0f).setDuration(200).withEndAction {
                                         photoView.setImageBitmap(bitmap)
                                         photoView.animate().alpha(1f).setDuration(250).start()
