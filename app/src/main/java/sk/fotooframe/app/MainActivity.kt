@@ -534,7 +534,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val osmResult = try {
-            val osmBase = "https://nominatim." + "openstreetmap.org/reverse"
+            val osmBase = "https://nominatim.openstreetmap.org/reverse"
             val url = URL("$osmBase?format=json&lat=$lat&lon=$lon&zoom=10&accept-language=sk")
             val conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
@@ -543,8 +543,9 @@ class MainActivity : AppCompatActivity() {
             conn.readTimeout = 1000
 
             if (conn.responseCode == 200) {
-                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val json = JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
                 val address = json.optJSONObject("address")
+
                 if (address != null) {
                     val city = address.optString("city").ifEmpty {
                         address.optString("town").ifEmpty {
