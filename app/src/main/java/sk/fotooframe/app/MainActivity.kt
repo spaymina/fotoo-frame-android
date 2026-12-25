@@ -109,8 +109,6 @@ class MainActivity : AppCompatActivity() {
 
         val skipAction = View.OnClickListener {
             goBackRequested = false
-            photoView.alpha = 0.5f
-
             val currentSignal = skipCurrentSlideSignal
             if (currentSignal != null && !currentSignal.isCompleted) {
                 skipRequestedEarly = false
@@ -264,10 +262,10 @@ class MainActivity : AppCompatActivity() {
                                     val oldBlur = currentBlurBitmap
                                     currentMainBitmap = bitmap
                                     currentBlurBitmap = blurBitmap
-                                    bgBlurView.animate().alpha(0f).setDuration(300).withEndAction {
-                                        bgBlurView.setImageBitmap(blurBitmap)
-                                        bgBlurView.animate().alpha(0.45f).setDuration(400).start()
-                                        if (oldBlur != null && !oldBlur.isRecycled) oldBlur.recycle()
+
+                                    bgBlurView.setImageBitmap(blurBitmap)
+                                    bgBlurView.alpha = 0.45f
+                                    if (oldBlur != null && !oldBlur.isRecycled) oldBlur.recycle()
                                     }.start()
 
                                     photoView.animate().alpha(0f).setDuration(300).withEndAction {
@@ -389,8 +387,8 @@ class MainActivity : AppCompatActivity() {
             val conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
             conn.setRequestProperty("Authorization", "Bearer $haToken")
-            conn.connectTimeout = 3000
-            conn.readTimeout = 3000
+            conn.connectTimeout = 1500
+            conn.readTimeout = 1500
 
             if (conn.responseCode == 200) {
                 val response = conn.inputStream.bufferedReader().use { it.readText() }
