@@ -391,6 +391,7 @@ class MainActivity : AppCompatActivity() {
         options.inJustDecodeBounds = false
         options.inSampleSize = inSampleSize
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        }
     }
 
     private fun getBatteryPercentage(): Int {
