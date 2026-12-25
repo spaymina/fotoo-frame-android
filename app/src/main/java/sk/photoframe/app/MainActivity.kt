@@ -68,6 +68,9 @@ class MainActivity : AppCompatActivity() {
     private var skipCurrentSlideSignal: CompletableDeferred<Boolean>? = null
 
     @Volatile
+    private var skipRequestedEarly = false
+
+    @Volatile
     private var goBackRequested = false
 
     @Volatile
@@ -75,6 +78,7 @@ class MainActivity : AppCompatActivity() {
 
     private var cachedIgnoredSet: MutableSet<String>? = null
     private var cachedSeenList: MutableList<String>? = null
+    private val locationCache = mutableMapOf<String, String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -103,16 +107,26 @@ class MainActivity : AppCompatActivity() {
             finish()
         }
 
-        centerSkipZone.setOnClickListener {
-            if (currentPhotoPath != null) {
-                goBackRequested = false
-                skipCurrentSlideSignal?.complete(true)
+        val skipAction = View.OnClickListener {
+            goBackRequested = false
+            photoView.alpha = 0.5f
+
+            val currentSignal = skipCurrentSlideSignal
+            if (currentSignal != null && !currentSignal.isCompleted) {
+                skipRequestedEarly = false
+                currentSignal.complete(true)
+            } else {
+                skipRequestedEarly = true
             }
         }
+
+        centerSkipZone.setOnClickListener(skipAction)
+        photoView.setOnClickListener(skipAction)
 
         btnPreviousPhoto.setOnClickListener {
             if (currentPhotoPath != null) {
                 goBackRequested = true
+                skipRequestedEarly = false
                 skipCurrentSlideSignal?.complete(true)
             }
         }
@@ -127,6 +141,13 @@ class MainActivity : AppCompatActivity() {
             val pathToRemove = currentPhotoPath ?: return@setOnClickListener
             currentPhotoPath = null
             goBackRequested = false
+            skipRequestedEarly = false
+
+            photoView.animate().cancel()
+            photoView.alpha = 0.15f
+            btnDeletePhoto.visibility = View.GONE
+            txtPhotoName.text = "Presúvam do $trashFolderName..."
+
             skipCurrentSlideSignal?.complete(true)
 
             lifecycleScope.launch(Dispatchers.IO) {
@@ -137,7 +158,7 @@ class MainActivity : AppCompatActivity() {
                     withContext(Dispatchers.Main) {
                         val toast = Toast.makeText(this@MainActivity, "Presunuté do $trashFolderName", Toast.LENGTH_SHORT)
                         toast.show()
-                        delay(500L)
+                        delay(400L)
                         toast.cancel()
                     }
                 } else {
@@ -147,196 +168,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-
-        lifecycleScope.launch(Dispatchers.IO) {
-            while (isActive) {
-                try {
-                    val client = SMBClient()
-                    client.connect(smbHost).use { connection ->
-                        val session = if (smbUser.isEmpty()) {
-                            try {
-                                connection.authenticate(AuthenticationContext.anonymous())
-                            } catch (_: Exception) {
-                                connection.authenticate(AuthenticationContext.guest())
-                            }
-                        } else {
-                            connection.authenticate(AuthenticationContext(smbUser, smbPass.toCharArray(), ""))
-                        }
-
-                        val share = session.connectShare(smbShareName) as DiskShare
-                        activeShare = share
-
-                        val allFiles = synchronized(share) {
-                            getAllImagesRecursive(share, smbFolder)
-                        }
-                        val playlist = getUnseenShuffledFiles(allFiles).toMutableList()
-                        if (playlist.isEmpty()) {
-                            withContext(Dispatchers.Main) {
-                                txtPhotoName.text = "V zložke sa nenašli žiadne fotky"
-                                btnDeletePhoto.visibility = View.GONE
-                                btnPreviousPhoto.visibility = View.GONE
-                            }
-                            delay(10_000L)
-                        }
-
-                        var currentIndex = 0
-                        while (isActive && currentIndex < playlist.size) {
-                            val fullPath = playlist[currentIndex]
-
-                            if (isFileIgnored(fullPath)) {
-                                playlist.removeAt(currentIndex)
-                                continue
-                            }
-
-                            try {
-                                val fileName = fullPath.substringAfterLast("\\")
-
-                                val bytes = synchronized(share) {
-                                    share.openFile(
-                                        fullPath,
-                                        EnumSet.of(AccessMask.GENERIC_READ),
-                                        null,
-                                        SMB2ShareAccess.ALL,
-                                        SMB2CreateDisposition.FILE_OPEN,
-                                        null
-                                    ).use { file ->
-                                        file.inputStream.readBytes()
-                                    }
-                                }
-
-                                val (exifDate, exifLocation, orientation) = extractExifMetadata(bytes)
-                                val rawBitmap = decodeSampledBitmap(bytes, 1280, 800)
-                                if (rawBitmap == null) {
-                                    playlist.removeAt(currentIndex)
-                                    continue
-                                }
-                                val bitmap = rotateBitmapIfRequired(rawBitmap, orientation)
-                                val blurBitmap = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
-                                val batPct = getBatteryPercentage()
-                                val now = System.currentTimeMillis()
-                                if (now - lastWeatherFetchTime >= 10 * 60 * 1000L || lastWeatherFetchTime == 0L) {
-                                    cachedWeatherData = fetchHaWeatherAndTemp()
-                                    lastWeatherFetchTime = now
-                                }
-                                val (tempStr, weatherIconRes) = cachedWeatherData
-
-                                currentPhotoPath = fullPath
-                                goBackRequested = false
-                                val slideSignal = CompletableDeferred<Boolean>()
-                                skipCurrentSlideSignal = slideSignal
-
-                                markFileAsSeen(fullPath)
-                                val hasHistory = currentIndex > 0 || getSeenHistoryCount() > 1
-
-                                withContext(Dispatchers.Main) {
-                                    val oldMain = currentMainBitmap
-                                    val oldBlur = currentBlurBitmap
-                                    currentMainBitmap = bitmap
-                                    currentBlurBitmap = blurBitmap
-                                    bgBlurView.animate().alpha(0f).setDuration(300).withEndAction {
-                                        bgBlurView.setImageBitmap(blurBitmap)
-                                        bgBlurView.animate().alpha(0.45f).setDuration(400).start()
-                                        if (oldBlur != null && !oldBlur.isRecycled) oldBlur.recycle()
-                                    }.start()
-
-                                    photoView.animate().alpha(0f).setDuration(300).withEndAction {
-                                        photoView.setImageBitmap(bitmap)
-                                        photoView.animate().alpha(1f).setDuration(400).start()
-                                        if (oldMain != null && !oldMain.isRecycled) oldMain.recycle()
-                                    }.start()
-
-                                    txtPhotoName.text = fileName.substringBeforeLast(".")
-                                    btnDeletePhoto.visibility = View.VISIBLE
-                                    btnPreviousPhoto.visibility = if (hasHistory) View.VISIBLE else View.GONE
-
-                                    if (exifDate != null) {
-                                        txtPhotoDate.visibility = View.VISIBLE
-                                        txtPhotoDate.text = exifDate
-                                    } else {
-                                        txtPhotoDate.visibility = View.GONE
-                                    }
-
-                                    if (exifLocation != null) {
-                                        txtPhotoLocation.visibility = View.VISIBLE
-                                        txtPhotoLocation.text = exifLocation
-                                    } else {
-                                        txtPhotoLocation.visibility = View.GONE
-                                    }
-
-                                    txtBattery.text = "$batPct %"
-
-                                    if (weatherIconRes != null) {
-                                        imgWeather.visibility = View.VISIBLE
-                                        imgWeather.setImageResource(weatherIconRes)
-                                    } else {
-                                        imgWeather.visibility = View.GONE
-                                    }
-
-                                    if (tempStr != null) {
-                                        txtTemperature.visibility = View.VISIBLE
-                                        txtTemperature.text = tempStr
-                                    } else {
-                                        txtTemperature.visibility = View.GONE
-                                    }
-                                }
-
-                                withTimeoutOrNull(slideIntervalMs) {
-                                    slideSignal.await()
-                                }
-
-                                if (goBackRequested) {
-                                    goBackRequested = false
-                                    if (currentIndex > 0) {
-                                        popLastSeenFromHistory(fullPath)
-                                        currentIndex--
-                                    } else {
-                                        val prevFromDisk = popPreviousFromSeenHistory(fullPath)
-                                        if (prevFromDisk != null && !isFileIgnored(prevFromDisk)) {
-                                            playlist.add(0, prevFromDisk)
-                                        }
-                                    }
-                                } else {
-                                    currentIndex++
-                                }
-
-                            } catch (_: Throwable) {
-                                playlist.removeAt(currentIndex)
-                                continue
-                            }
-                        }
-                    }
-                } catch (e: Throwable) {
-                    activeShare = null
-                    withContext(Dispatchers.Main) {
-                        txtPhotoName.text = "Chyba pripojenia: ${e.localizedMessage ?: e.javaClass.simpleName}"
-                        txtPhotoDate.visibility = View.GONE
-                        txtPhotoLocation.visibility = View.GONE
-                        btnDeletePhoto.visibility = View.GONE
-                        btnPreviousPhoto.visibility = View.GONE
-                        txtBattery.text = "${getBatteryPercentage()} %"
-                    }
-                    delay(5000L)
-                }
-            }
-        }
-    }
-
     private fun movePhotoToTrashOnSmb(fullPath: String): String? {
         return try {
             val share = activeShare ?: return "Nie je aktívne spojenie so serverom"
+            val baseName = fullPath.substringAfterLast("\\")
+            val targetPath = "$trashFolderName\\$baseName"
 
             synchronized(share) {
-                if (!share.folderExists(trashFolderName)) {
-                    share.mkdir(trashFolderName)
-                }
-
-                val baseName = fullPath.substringAfterLast("\\")
-                var targetPath = "$trashFolderName\\$baseName"
-
-                if (share.fileExists(targetPath)) {
-                    targetPath = "$trashFolderName\\${System.currentTimeMillis()}_$baseName"
-                }
-
                 share.openFile(
                     fullPath,
                     EnumSet.of(AccessMask.DELETE),
@@ -345,7 +183,11 @@ class MainActivity : AppCompatActivity() {
                     SMB2CreateDisposition.FILE_OPEN,
                     null
                 ).use { file ->
-                    file.rename(targetPath, false)
+                    try {
+                        file.rename(targetPath, false)
+                    } catch (_: Exception) {
+                        file.rename("$trashFolderName\\${System.currentTimeMillis()}_$baseName", false)
+                    }
                 }
             }
             null
@@ -354,7 +196,6 @@ class MainActivity : AppCompatActivity() {
             e.localizedMessage ?: e.javaClass.simpleName
         }
     }
-
     private fun fetchHaEntityState(entityId: String): String? {
         return try {
             val url = URL("$haUrl/api/states/$entityId")
@@ -438,18 +279,7 @@ class MainActivity : AppCompatActivity() {
 
             val latLong = exif.latLong
             val locationName = if (latLong != null) {
-                try {
-                    @Suppress("DEPRECATION")
-                    val addresses = Geocoder(this, Locale.getDefault()).getFromLocation(latLong[0], latLong[1], 1)
-                    if (!addresses.isNullOrEmpty()) {
-                        val addr = addresses[0]
-                        val city = addr.locality ?: addr.subAdminArea ?: addr.adminArea
-                        val country = addr.countryName
-                        listOfNotNull(city, country).joinToString(", ").ifEmpty { null }
-                    } else null
-                } catch (_: Exception) {
-                    String.format(Locale.US, "%.4f, %.4f", latLong[0], latLong[1])
-                }
+                resolveLocationName(latLong[0], latLong[1])
             } else null
 
             Triple(formattedDate, locationName, orientation)
@@ -458,6 +288,66 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun resolveLocationName(lat: Double, lon: Double): String {
+        val cacheKey = String.format(Locale.US, "%.2f,%.2f", lat, lon)
+        locationCache[cacheKey]?.let { return it }
+
+        val googleResult = try {
+            if (Geocoder.isPresent()) {
+                @Suppress("DEPRECATION")
+                val addresses = Geocoder(this, Locale.getDefault()).getFromLocation(lat, lon, 1)
+                if (!addresses.isNullOrEmpty()) {
+                    val addr = addresses[0]
+                    val city = addr.locality ?: addr.subAdminArea ?: addr.adminArea
+                    val country = addr.countryName
+                    listOfNotNull(city, country).joinToString(", ").ifEmpty { null }
+                } else null
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+
+        if (googleResult != null) {
+            locationCache[cacheKey] = googleResult
+            return googleResult
+        }
+
+        val osmResult = try {
+            val url = URL("https://openstreetmap.org")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("User-Agent", "FotoFrameApp/1.0")
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+
+            if (conn.responseCode == 200) {
+                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val address = json.optJSONObject("address")
+                if (address != null) {
+                    val city = address.optString("city").ifEmpty {
+                        address.optString("town").ifEmpty {
+                            address.optString("village").ifEmpty {
+                                address.optString("municipality").ifEmpty {
+                                    address.optString("county")
+                                }
+                            }
+                        }
+                    }
+                    val country = address.optString("country")
+                    listOf(city, country).filter { it.isNotEmpty() }.joinToString(", ").ifEmpty { null }
+                } else null
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+
+        if (osmResult != null) {
+            locationCache[cacheKey] = osmResult
+            return osmResult
+        }
+
+        return String.format(Locale.US, "%.4f, %.4f", lat, lon)
+    }
     private fun rotateBitmapIfRequired(bitmap: Bitmap, orientation: Int): Bitmap {
         val matrix = Matrix()
         when (orientation) {
@@ -484,6 +374,7 @@ class MainActivity : AppCompatActivity() {
             bitmap
         }
     }
+
     private fun decodeSampledBitmap(bytes: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
