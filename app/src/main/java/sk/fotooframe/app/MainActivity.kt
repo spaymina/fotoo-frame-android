@@ -497,7 +497,7 @@ class MainActivity : AppCompatActivity() {
                             SMB2ShareAccess.ALL,
                             SMB2CreateDisposition.FILE_OPEN,
                             null
-                        ).use { it.inputStream.bufferedReader().readText() }
+                        ).use { it.inputStream.bufferedReader(Charsets.UTF_8).readText() }
 
                         text.lines().forEach { line ->
                             val parts = line.split("|", limit = 2)
@@ -576,15 +576,27 @@ class MainActivity : AppCompatActivity() {
         try {
             val (connection, share) = connectToSmbShare()
             connection.use {
+                val existing = if (share.fileExists(remotePath)) {
+                    share.openFile(
+                        remotePath,
+                        EnumSet.of(AccessMask.GENERIC_READ),
+                        null,
+                        SMB2ShareAccess.ALL,
+                        SMB2CreateDisposition.FILE_OPEN,
+                        null
+                    ).use { it.inputStream.bufferedReader(Charsets.UTF_8).readText() }
+                } else ""
+
+                val updatedBytes = (existing + line).toByteArray(Charsets.UTF_8)
                 share.openFile(
                     remotePath,
-                    EnumSet.of(AccessMask.FILE_APPEND_DATA, AccessMask.GENERIC_WRITE),
+                    EnumSet.of(AccessMask.GENERIC_WRITE),
                     null,
                     SMB2ShareAccess.ALL,
-                    SMB2CreateDisposition.FILE_OPEN_IF,
+                    SMB2CreateDisposition.FILE_OVERWRITE_IF,
                     null
                 ).use { file ->
-                    file.outputStream.use { it.write(line.toByteArray(Charsets.UTF_8)) }
+                    file.outputStream.use { it.write(updatedBytes) }
                 }
             }
         } catch (_: Exception) {
