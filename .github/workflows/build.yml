@@ -34,9 +34,8 @@ jobs:
 
       - name: Obnoviť stály podpisový kľúč
         run: |
-          mkdir -p ~/.android
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > ~/.android/debug.keystore
-          ls -lh ~/.android/debug.keystore
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > app/keystore.jks
+          ls -lh app/keystore.jks
       
       - name: Kompilácia APK
         run: gradle assembleDebug
