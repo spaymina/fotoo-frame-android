@@ -266,11 +266,11 @@ class MainActivity : AppCompatActivity() {
                                     bgBlurView.setImageBitmap(blurBitmap)
                                     bgBlurView.alpha = 0.45f
                                     if (oldBlur != null && !oldBlur.isRecycled) oldBlur.recycle()
-                                    }.start()
 
-                                    photoView.animate().alpha(0f).setDuration(300).withEndAction {
+                                    photoView.animate().cancel()
+                                    photoView.animate().alpha(0f).setDuration(200).withEndAction {
                                         photoView.setImageBitmap(bitmap)
-                                        photoView.animate().alpha(1f).setDuration(400).start()
+                                        photoView.animate().alpha(1f).setDuration(250).start()
                                         if (oldMain != null && !oldMain.isRecycled) oldMain.recycle()
                                     }.start()
 
