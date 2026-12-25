@@ -70,6 +70,12 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var goBackRequested = false
 
+    @Volatile
+    private var activeShare: DiskShare? = null
+
+    private var cachedIgnoredSet: MutableSet<String>? = null
+    private var cachedSeenList: MutableList<String>? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -87,7 +93,7 @@ class MainActivity : AppCompatActivity() {
         val btnPreviousPhoto = findViewById<View>(R.id.btnPreviousPhoto)
         val centerSkipZone = findViewById<View>(R.id.centerSkipZone)
         val btnBackToFully = findViewById<View>(R.id.btnBackToFully)
-        
+
         btnBackToFully.setOnClickListener {
             val launchIntent = packageManager.getLaunchIntentForPackage("de.ozerov.fully")
             if (launchIntent != null) {
@@ -96,6 +102,7 @@ class MainActivity : AppCompatActivity() {
             }
             finish()
         }
+
         centerSkipZone.setOnClickListener {
             if (currentPhotoPath != null) {
                 goBackRequested = false
@@ -103,7 +110,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Kliknutie na tlačidlo šípky späť
         btnPreviousPhoto.setOnClickListener {
             if (currentPhotoPath != null) {
                 goBackRequested = true
@@ -117,7 +123,6 @@ class MainActivity : AppCompatActivity() {
         var lastWeatherFetchTime = 0L
         var cachedWeatherData: Pair<String?, Int?> = Pair(null, null)
 
-        // Kliknutie na tlačidlo koša: okamžite preskočí na ďalšiu fotku a vyradí tú aktuálnu
         btnDeletePhoto.setOnClickListener {
             val pathToRemove = currentPhotoPath ?: return@setOnClickListener
             currentPhotoPath = null
@@ -125,19 +130,20 @@ class MainActivity : AppCompatActivity() {
             skipCurrentSlideSignal?.complete(true)
 
             lifecycleScope.launch(Dispatchers.IO) {
-                val movedOnServer = movePhotoToTrashOnSmb(pathToRemove)
-                markFileAsIgnored(pathToRemove)
-                removeFileFromSeenHistory(pathToRemove)
-                withContext(Dispatchers.Main) {
-                    val msg = if (movedOnServer) {
-                        "Presunuté do $trashFolderName"
-                    } else {
-                        "Skryté (server nepovolil presun)"
+                val errorMsg = movePhotoToTrashOnSmb(pathToRemove)
+                if (errorMsg == null) {
+                    markFileAsIgnored(pathToRemove)
+                    removeFileFromSeenHistory(pathToRemove)
+                    withContext(Dispatchers.Main) {
+                        val toast = Toast.makeText(this@MainActivity, "Presunuté do $trashFolderName", Toast.LENGTH_SHORT)
+                        toast.show()
+                        delay(500L)
+                        toast.cancel()
                     }
-                    val toast = Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT)
-                    toast.show()
-                    delay(500L)
-                    toast.cancel()
+                } else {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(this@MainActivity, "Chyba presunu: $errorMsg", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
@@ -158,9 +164,12 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         val share = session.connectShare(smbShareName) as DiskShare
-                        val allFiles = getAllImagesRecursive(share, smbFolder)
-                        val playlist = getUnseenShuffledFiles(allFiles).toMutableList()
+                        activeShare = share
 
+                        val allFiles = synchronized(share) {
+                            getAllImagesRecursive(share, smbFolder)
+                        }
+                        val playlist = getUnseenShuffledFiles(allFiles).toMutableList()
                         if (playlist.isEmpty()) {
                             withContext(Dispatchers.Main) {
                                 txtPhotoName.text = "V zložke sa nenašli žiadne fotky"
@@ -182,19 +191,21 @@ class MainActivity : AppCompatActivity() {
                             try {
                                 val fileName = fullPath.substringAfterLast("\\")
 
-                                val bytes = share.openFile(
-                                    fullPath,
-                                    EnumSet.of(AccessMask.GENERIC_READ),
-                                    null,
-                                    SMB2ShareAccess.ALL,
-                                    SMB2CreateDisposition.FILE_OPEN,
-                                    null
-                                ).use { file ->
-                                    file.inputStream.readBytes()
+                                val bytes = synchronized(share) {
+                                    share.openFile(
+                                        fullPath,
+                                        EnumSet.of(AccessMask.GENERIC_READ),
+                                        null,
+                                        SMB2ShareAccess.ALL,
+                                        SMB2CreateDisposition.FILE_OPEN,
+                                        null
+                                    ).use { file ->
+                                        file.inputStream.readBytes()
+                                    }
                                 }
 
                                 val (exifDate, exifLocation, orientation) = extractExifMetadata(bytes)
-                                val rawBitmap = decodeSampledBitmap(bytes, 1920, 1080)
+                                val rawBitmap = decodeSampledBitmap(bytes, 1280, 800)
                                 if (rawBitmap == null) {
                                     playlist.removeAt(currentIndex)
                                     continue
@@ -269,7 +280,6 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 }
 
-                                // Čaká buď 6 sekúnd, alebo kým neťukneš na stred / kôš / šípku späť
                                 withTimeoutOrNull(slideIntervalMs) {
                                     slideSignal.await()
                                 }
@@ -296,6 +306,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 } catch (e: Throwable) {
+                    activeShare = null
                     withContext(Dispatchers.Main) {
                         txtPhotoName.text = "Chyba pripojenia: ${e.localizedMessage ?: e.javaClass.simpleName}"
                         txtPhotoDate.visibility = View.GONE
@@ -310,43 +321,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun movePhotoToTrashOnSmb(fullPath: String): Boolean {
+    private fun movePhotoToTrashOnSmb(fullPath: String): String? {
         return try {
-            val client = SMBClient()
-            client.connect(smbHost).use { connection ->
-                val session = if (smbUser.isEmpty()) {
-                    try {
-                        connection.authenticate(AuthenticationContext.anonymous())
-                    } catch (_: Exception) {
-                        connection.authenticate(AuthenticationContext.guest())
-                    }
-                } else {
-                    connection.authenticate(AuthenticationContext(smbUser, smbPass.toCharArray(), ""))
-                }
+            val share = activeShare ?: return "Nie je aktívne spojenie so serverom"
 
-                val share = session.connectShare(smbShareName) as DiskShare
+            synchronized(share) {
                 if (!share.folderExists(trashFolderName)) {
                     share.mkdir(trashFolderName)
                 }
 
                 val baseName = fullPath.substringAfterLast("\\")
-                val targetPath = "$trashFolderName\\${System.currentTimeMillis()}_$baseName"
+                var targetPath = "$trashFolderName\\$baseName"
+
+                if (share.fileExists(targetPath)) {
+                    targetPath = "$trashFolderName\\${System.currentTimeMillis()}_$baseName"
+                }
 
                 share.openFile(
                     fullPath,
-                    EnumSet.of(AccessMask.DELETE, AccessMask.GENERIC_WRITE),
+                    EnumSet.of(AccessMask.DELETE),
                     null,
                     SMB2ShareAccess.ALL,
                     SMB2CreateDisposition.FILE_OPEN,
                     null
                 ).use { file ->
-                    file.rename(targetPath, true)
+                    file.rename(targetPath, false)
                 }
-                true
             }
+            null
         } catch (e: Exception) {
             e.printStackTrace()
-            false
+            e.localizedMessage ?: e.javaClass.simpleName
         }
     }
 
@@ -386,6 +391,7 @@ class MainActivity : AppCompatActivity() {
 
         return Pair(tempStr, iconRes)
     }
+
     private fun getAllImagesRecursive(share: DiskShare, currentFolder: String): List<String> {
         val imagePaths = mutableListOf<String>()
         for (item in share.list(currentFolder)) {
@@ -478,7 +484,6 @@ class MainActivity : AppCompatActivity() {
             bitmap
         }
     }
-
     private fun decodeSampledBitmap(bytes: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
@@ -517,91 +522,97 @@ class MainActivity : AppCompatActivity() {
                 or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
     }
 
-    private fun getUnseenShuffledFiles(allFiles: List<String>): List<String> {
+    private fun loadSeenList(): MutableList<String> {
+        cachedSeenList?.let { return it }
         val seenFile = File(filesDir, "seen_photos.txt")
-        val seenSet = if (seenFile.exists()) seenFile.readLines().toHashSet() else emptySet()
+        val list = if (seenFile.exists()) {
+            seenFile.readLines().filter { it.isNotBlank() }.toMutableList()
+        } else {
+            mutableListOf()
+        }
+        cachedSeenList = list
+        return list
+    }
+
+    private fun saveSeenList(list: List<String>) {
+        try {
+            val seenFile = File(filesDir, "seen_photos.txt")
+            seenFile.writeText(if (list.isEmpty()) "" else list.joinToString("\n") + "\n")
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun getUnseenShuffledFiles(allFiles: List<String>): List<String> {
+        val seenSet = loadSeenList().toHashSet()
         val ignoredSet = getIgnoredSet()
 
         var unseen = allFiles.filter { it !in seenSet && it !in ignoredSet }
         if (unseen.isEmpty() && allFiles.isNotEmpty()) {
-            seenFile.delete()
+            cachedSeenList?.clear()
+            File(filesDir, "seen_photos.txt").delete()
             unseen = allFiles.filter { it !in ignoredSet }
         }
         return unseen.shuffled(SecureRandom())
     }
 
     private fun markFileAsSeen(path: String) {
-        try {
-            val seenFile = File(filesDir, "seen_photos.txt")
-            val lines = if (seenFile.exists()) seenFile.readLines().filter { it.isNotBlank() } else emptyList()
-            if (lines.lastOrNull() != path) {
-                seenFile.appendText("$path\n")
+        val list = loadSeenList()
+        if (list.lastOrNull() != path) {
+            list.add(path)
+            try {
+                File(filesDir, "seen_photos.txt").appendText("$path\n")
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
     }
 
-    private fun getSeenHistoryCount(): Int {
-        return try {
-            val seenFile = File(filesDir, "seen_photos.txt")
-            if (seenFile.exists()) seenFile.readLines().count { it.isNotBlank() } else 0
-        } catch (_: Exception) {
-            0
-        }
-    }
+    private fun getSeenHistoryCount(): Int = loadSeenList().size
 
     private fun popLastSeenFromHistory(currentPath: String) {
-        try {
-            val seenFile = File(filesDir, "seen_photos.txt")
-            if (!seenFile.exists()) return
-            val lines = seenFile.readLines().filter { it.isNotBlank() }.toMutableList()
-            if (lines.lastOrNull() == currentPath) {
-                lines.removeAt(lines.lastIndex)
-                seenFile.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n")
-            }
-        } catch (_: Exception) {
+        val list = loadSeenList()
+        if (list.lastOrNull() == currentPath) {
+            list.removeAt(list.lastIndex)
+            saveSeenList(list)
         }
     }
 
     private fun popPreviousFromSeenHistory(currentPath: String): String? {
-        return try {
-            val seenFile = File(filesDir, "seen_photos.txt")
-            if (!seenFile.exists()) return null
-            val lines = seenFile.readLines().filter { it.isNotBlank() }.toMutableList()
-            if (lines.lastOrNull() == currentPath) {
-                lines.removeAt(lines.lastIndex)
-            }
-            val previous = lines.lastOrNull()
-            seenFile.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n")
-            previous
-        } catch (_: Exception) {
-            null
+        val list = loadSeenList()
+        if (list.lastOrNull() == currentPath) {
+            list.removeAt(list.lastIndex)
         }
+        val previous = list.lastOrNull()
+        saveSeenList(list)
+        return previous
     }
 
     private fun removeFileFromSeenHistory(path: String) {
-        try {
-            val seenFile = File(filesDir, "seen_photos.txt")
-            if (!seenFile.exists()) return
-            val lines = seenFile.readLines().filter { it.isNotBlank() && it != path }
-            seenFile.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n")
-        } catch (_: Exception) {
+        val list = loadSeenList()
+        if (list.removeAll { it == path }) {
+            saveSeenList(list)
         }
     }
 
-    private fun getIgnoredSet(): Set<String> {
+    private fun getIgnoredSet(): MutableSet<String> {
+        cachedIgnoredSet?.let { return it }
         val ignoredFile = File(filesDir, "ignored_photos.txt")
-        return if (ignoredFile.exists()) ignoredFile.readLines().toHashSet() else emptySet()
+        val set = if (ignoredFile.exists()) {
+            ignoredFile.readLines().filter { it.isNotBlank() }.toMutableSet()
+        } else {
+            mutableSetOf()
+        }
+        cachedIgnoredSet = set
+        return set
     }
 
-    private fun isFileIgnored(path: String): Boolean {
-        return path in getIgnoredSet()
-    }
+    private fun isFileIgnored(path: String): Boolean = path in getIgnoredSet()
 
     private fun markFileAsIgnored(path: String) {
-        try {
-            File(filesDir, "ignored_photos.txt").appendText("$path\n")
-        } catch (_: Exception) {
+        if (getIgnoredSet().add(path)) {
+            try {
+                File(filesDir, "ignored_photos.txt").appendText("$path\n")
+            } catch (_: Exception) {
+            }
         }
     }
 }
